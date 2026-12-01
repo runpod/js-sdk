@@ -1,5 +1,13 @@
 # @runpod/typescript-api-sdk
 
+## 0.11.0
+
+### Minor Changes
+
+- b91cef0: Resync the vendored v2 OpenAPI spec with production as of 2026-12-01 and regenerate the SDK schema.
+
+  Update run: https://github.com/runpod/js-sdk/actions/runs/46618209251
+
 ## 0.10.0
 
 ### Minor Changes
