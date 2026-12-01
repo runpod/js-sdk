@@ -1,0 +1,66 @@
+name: Bug report
+description: Something in runpod-sdk or @runpod/typescript-api-sdk does not work as documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste an API key, a token or a full request header into this issue.
+        Suspected vulnerabilities go to security@runpod.io, not here: see [SECURITY.md](https://github.com/runpod/js-sdk/blob/main/SECURITY.md).
+
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options:
+        - runpod-sdk
+        - "@runpod/typescript-api-sdk"
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: package-version
+    attributes:
+      label: Package version
+      description: The version you installed, for example 2.0.0.
+    validations:
+      required: true
+
+  - type: input
+    id: node-version
+    attributes:
+      label: Node.js version
+      description: Output of `node --version`. Name the runtime if it is not Node, for example Bun or Deno.
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you expected, and what you got instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: The smallest piece of code that shows the problem. Replace your key with a placeholder.
+      render: typescript
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Error output
+      description: The error, stack trace, or the HTTP status and response body the API returned.
+      render: text
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: Whether it is reproducible, when it started, what you have already tried.

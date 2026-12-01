@@ -1,0 +1,43 @@
+name: Feature request
+description: Suggest a change to runpod-sdk or @runpod/typescript-api-sdk
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The typed REST v2 client is generated from the Runpod OpenAPI spec. A missing endpoint or field
+        is usually a change to the API itself rather than to this repository, and we will route it from here.
+
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options:
+        - runpod-sdk
+        - "@runpod/typescript-api-sdk"
+        - Both
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what makes it hard or impossible today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: The behavior or API you have in mind. Example code is welcome.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+      description: Workarounds you are using now, and why they fall short.
