@@ -133,6 +133,7 @@ describe("REST v2 client", () => {
       const sdk = runpodSdk(undefined as unknown as string, { apiBaseUrl: "https://rest.example" });
       await sdk.api.GET("/v2/pods");
       expect(calls[0].headers.get("authorization")).toBe("Bearer env-key");
+      expect(calls[0].url).toBe("https://rest.example/v2/pods");
     } finally {
       vi.unstubAllEnvs();
     }

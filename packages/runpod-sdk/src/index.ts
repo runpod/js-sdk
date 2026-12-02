@@ -21,13 +21,13 @@ export class RunpodSdk {
   private restClient?: RunpodClient;
 
   constructor(apiKey: string, options: SdkOptions = {}) {
+    this.baseUrl = options.baseUrl ?? this.baseUrl;
+    this.apiBaseUrl = options.apiBaseUrl;
     if (apiKey == null) {
       console.log("Api key not supplied");
       return;
     }
     this.apiKey = apiKey;
-    this.baseUrl = options.baseUrl ?? this.baseUrl;
-    this.apiBaseUrl = options.apiBaseUrl;
   }
 
   /** A Serverless endpoint client for job requests. */
