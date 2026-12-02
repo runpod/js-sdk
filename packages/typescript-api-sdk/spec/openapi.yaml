@@ -53,6 +53,8 @@ tags:
   - name: Global Volumes
     description: Cross-data-center storage volumes that mount into workloads without pinning them to a
       data center.
+  - name: External Volumes
+    description: Customer-owned storage registered with Runpod that mounts into workloads.
   - name: Registries
     description: Container registry credentials used to pull private images.
   - name: Catalog
@@ -348,6 +350,16 @@ components:
         type: integer
         minimum: 1
       example: 30
+    BillingGpuTypeId:
+      name: gpuTypeId
+      in: query
+      required: false
+      description: >
+        Filter to spend on one GPU type, as returned by GET /v2/catalog/gpus. CPU pods and CPU serverless
+        workers have no GPU type, so their spend is left out when this is set.
+      schema:
+        type: string
+      example: NVIDIA GeForce RTX 4090
     MetricsStartTime:
       name: startTime
       in: query
@@ -1251,7 +1263,10 @@ components:
         disk:
           type: integer
           minimum: 1
-          description: Container disk in GB (ephemeral, wiped on restart)
+          description: |
+            Container disk in GB (ephemeral, wiped on restart). On CPU, bounded
+            by the selected vCPU count times `maxContainerDiskGbPerVcpu` from
+            `GET /v2/catalog/cpus`; a larger value is a 400.
           examples: [50]
         env:
           type: object
@@ -1362,6 +1377,17 @@ components:
                 attached. Same PATCH rules as `network`.
               items:
                 $ref: '#/components/schemas/GlobalMount'
+            external:
+              type: array
+              maxItems: 1
+              description: |
+                At most one external volume, with no data center constraint. A
+                pod mounts at most one global or external volume, so `external`
+                cannot be combined with `global`; it is combinable with
+                `network` but not with `persistent` (both rejected with 400).
+                Same PATCH rules as `global`.
+              items:
+                $ref: '#/components/schemas/ExternalMount'
       unevaluatedProperties: false
     TemplateMounts:
       type: object
@@ -1428,6 +1454,22 @@ components:
           type: string
           description: Mount path inside the container. Optional; a default is chosen for you when omitted.
           examples: [/data]
+    ExternalMount:
+      type: object
+      required: [volumeId]
+      additionalProperties: false
+      description: |
+        Reference to an ExternalVolume. On a pod, the volume can be mounted,
+        moved, or unmounted after creation (see `UpdatePodMounts`).
+      properties:
+        volumeId:
+          type: string
+          description: ID of an existing ExternalVolume.
+          examples: [ext_abc]
+        path:
+          type: string
+          description: Mount path inside the container. Optional; a default is chosen for you when omitted.
+          examples: [/data]
     UpdatePodMounts:
       type: object
       additionalProperties: false
@@ -1472,6 +1514,15 @@ components:
             most 1 afterwards.
           items:
             $ref: '#/components/schemas/GlobalMountPatch'
+        external:
+          type: array
+          maxItems: 2
+          description: |
+            External volumes to mount, move, or unmount. Up to 2 entries, so a
+            request can swap the external volume. Afterwards the pod can hold
+            at most one global or external volume.
+          items:
+            $ref: '#/components/schemas/ExternalMountPatch'
     PersistentMountPatch:
       type: object
       additionalProperties: false
@@ -1527,6 +1578,25 @@ components:
           type: string
           description: ID of an existing GlobalVolume.
           examples: [gsb_abc]
+        path:
+          type: string
+          minLength: 1
+          description: Mount path inside the container. Optional; when mounting, a default is chosen for
+            you if omitted.
+          examples: [/data]
+        remove:
+          type: boolean
+          description: Unmount the volume. Cannot be combined with `path`.
+    ExternalMountPatch:
+      type: object
+      required: [volumeId]
+      additionalProperties: false
+      description: Mounts, moves, or unmounts the pod's external volume.
+      properties:
+        volumeId:
+          type: string
+          description: ID of an existing ExternalVolume.
+          examples: [ext_abc]
         path:
           type: string
           minLength: 1
@@ -2491,8 +2561,8 @@ components:
           $ref: '#/components/schemas/BuildState'
         commitHash:
           type: [string, 'null']
-          description: Short hash of the commit that triggered the build.
-          examples: [abc1234]
+          description: Full SHA of the commit that triggered the build.
+          examples: [9f2c1ab4e7d03b5a6c8e1f20d4a9b7c3e5f60812]
         commitMessage:
           type: [string, 'null']
           examples: [bump model]
@@ -3333,6 +3403,11 @@ components:
     CreatePodRequest:
       allOf:
         - $ref: '#/components/schemas/ContainerConfig'
+        - if:
+            not:
+              required: [templateId]
+          then:
+            required: [image]
         - type: object
           required: [name]
           description: |
@@ -3430,11 +3505,6 @@ components:
             queue:
               $ref: '#/components/schemas/PodQueueOptions'
       unevaluatedProperties: false
-      if:
-        not:
-          required: [templateId]
-      then:
-        required: [image]
     UpdatePodRequest:
       allOf:
         - $ref: '#/components/schemas/ContainerConfig'
@@ -4385,6 +4455,234 @@ components:
             $ref: '#/components/schemas/GlobalVolume'
         pagination:
           $ref: '#/components/schemas/Pagination'
+    ExternalVolume:
+      type: object
+      required:
+        - id
+        - name
+        - connection
+        - createdAt
+        - createdByUserId
+      properties:
+        id:
+          type: string
+          description: Unique external volume identifier
+          examples: [ext_abc]
+        name:
+          type: string
+          description: Human-readable name
+          examples: [training-data]
+        connection:
+          $ref: '#/components/schemas/ExternalVolumeConnection'
+        createdAt:
+          type: string
+          format: date-time
+          description: When the volume was registered
+        createdByUserId:
+          type: [string, 'null']
+          description: ID of the user who registered the volume, if known
+          examples: [user_123]
+    ExternalVolumeConnection:
+      description: |
+        Where the volume's storage is and how Runpod reaches it — a discriminated union
+        on `protocol`. Clients should ignore volumes whose `protocol` they do
+        not recognize.
+      oneOf:
+        - $ref: '#/components/schemas/S3Connection'
+      discriminator:
+        propertyName: protocol
+        mapping:
+          S3: '#/components/schemas/S3Connection'
+    S3Connection:
+      type: object
+      required:
+        - protocol
+        - bucket
+        - endpointUrl
+        - region
+        - prefix
+        - authentication
+      properties:
+        protocol:
+          type: string
+          description: Connection discriminator. Always `S3` for this variant.
+          enum: [S3]
+        bucket:
+          type: string
+          examples: [acme-ml]
+        endpointUrl:
+          type: string
+          description: |
+            S3 endpoint, such as `https://s3.us-west-004.backblazeb2.com`.
+            `https://s3.amazonaws.com` when the volume was registered without
+            one (Amazon S3).
+          examples: ['https://s3.us-west-004.backblazeb2.com']
+        region:
+          type: [string, 'null']
+          description: Bucket region; null when it is detected at mount.
+          examples: [us-east-1]
+        prefix:
+          type: string
+          description: Key prefix mounted as the volume root; empty for the whole bucket.
+          examples: [datasets]
+        authentication:
+          $ref: '#/components/schemas/S3Authentication'
+    S3Authentication:
+      description: How Runpod authenticates to the bucket — a discriminated union on `type`.
+      oneOf:
+        - $ref: '#/components/schemas/S3AccessKeyAuthentication'
+      discriminator:
+        propertyName: type
+        mapping:
+          ACCESS_KEY: '#/components/schemas/S3AccessKeyAuthentication'
+    S3AccessKeyAuthentication:
+      type: object
+      required: [type, accessKeyId]
+      description: An access key pair. The secret access key is never returned.
+      properties:
+        type:
+          type: string
+          description: Authentication discriminator. Always `ACCESS_KEY` for this variant.
+          enum: [ACCESS_KEY]
+        accessKeyId:
+          type: string
+          examples: [AKIAIOSFODNN7EXAMPLE]
+    ExternalVolumeConnectionInput:
+      description: Where the volume's storage is and how to reach it — a discriminated union on `protocol`.
+      oneOf:
+        - $ref: '#/components/schemas/S3ConnectionInput'
+      discriminator:
+        propertyName: protocol
+        mapping:
+          S3: '#/components/schemas/S3ConnectionInput'
+    S3ConnectionInput:
+      type: object
+      additionalProperties: false
+      required: [protocol, bucket, authentication]
+      properties:
+        protocol:
+          type: string
+          description: Connection discriminator. Always `S3` for this variant.
+          enum: [S3]
+        bucket:
+          type: string
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$
+          description: Bucket name, up to 63 characters.
+          examples: [acme-ml]
+        endpointUrl:
+          type: string
+          pattern: ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?/?$
+          description: S3 endpoint, a public HTTPS address. Omit for Amazon S3.
+          examples: ['https://s3.us-west-004.backblazeb2.com']
+        region:
+          type: string
+          pattern: ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$
+          description: Bucket region. Omit to detect it at mount.
+          examples: [us-east-1]
+        prefix:
+          type: string
+          maxLength: 191
+          pattern: ^[^\x00-\x1f\x7f]*$
+          description: |
+            Key prefix to mount as the volume root. Omit for the whole bucket.
+            Leading and trailing slashes are dropped: `/datasets/` is stored
+            as `datasets`.
+          examples: [datasets]
+        authentication:
+          $ref: '#/components/schemas/S3AuthenticationInput'
+    S3AuthenticationInput:
+      description: How Runpod authenticates to the bucket — a discriminated union on `type`.
+      oneOf:
+        - $ref: '#/components/schemas/S3AccessKeyAuthenticationInput'
+      discriminator:
+        propertyName: type
+        mapping:
+          ACCESS_KEY: '#/components/schemas/S3AccessKeyAuthenticationInput'
+    S3AccessKeyAuthenticationInput:
+      type: object
+      additionalProperties: false
+      required: [type, accessKeyId, secretAccessKey]
+      description: |
+        An access key pair scoped to the bucket. Runpod checks that it can
+        list and read under the prefix before saving it.
+      properties:
+        type:
+          type: string
+          description: Authentication discriminator. Always `ACCESS_KEY` for this variant.
+          enum: [ACCESS_KEY]
+        accessKeyId:
+          type: string
+          pattern: ^[^\x00-\x1f\x7f"'\\]+$
+          examples: [AKIAIOSFODNN7EXAMPLE]
+        secretAccessKey:
+          type: string
+          pattern: ^[^\x00-\x1f\x7f"'\\]+$
+          description: Write-only; never returned.
+    CreateExternalVolumeRequest:
+      type: object
+      additionalProperties: false
+      required: [name, connection]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 191
+          pattern: "[^\\t-\\r \N   - \L\P  　]"
+          description: >
+            Human-readable name, 1–191 characters with at least one non-whitespace character. Leading
+            and trailing whitespace is trimmed.
+          examples: [training-data]
+        connection:
+          $ref: '#/components/schemas/ExternalVolumeConnectionInput'
+    UpdateExternalVolumeRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: |
+        Only the provided fields are updated. At least one field must be
+        present; an empty body is rejected. The connection is fixed at
+        registration: register the storage again to change it.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 191
+          pattern: "[^\\t-\\r \N   - \L\P  　]"
+          description: >
+            New human-readable name, 1–191 characters with at least one non-whitespace character. Leading
+            and trailing whitespace is trimmed.
+          examples: [renamed-volume]
+    UpdateExternalVolumeAuthenticationRequest:
+      description: |
+        The volume's new authentication, under the volume's `protocol` — a
+        discriminated union on `protocol`.
+      oneOf:
+        - $ref: '#/components/schemas/S3AuthenticationUpdate'
+      discriminator:
+        propertyName: protocol
+        mapping:
+          S3: '#/components/schemas/S3AuthenticationUpdate'
+    S3AuthenticationUpdate:
+      type: object
+      additionalProperties: false
+      required: [protocol, authentication]
+      properties:
+        protocol:
+          type: string
+          description: The volume's protocol. Always `S3` for this variant.
+          enum: [S3]
+        authentication:
+          $ref: '#/components/schemas/S3AuthenticationInput'
+    ListExternalVolumesResponse:
+      type: object
+      required: [externalVolumes, pagination]
+      properties:
+        externalVolumes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExternalVolume'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
     EndpointMount:
       type: object
       required: [volumeId]
@@ -4398,7 +4696,7 @@ components:
           examples: [vol_abc]
     EndpointMounts:
       type: object
-      required: [network, global]
+      required: [network, global, external]
       description: Volumes mounted on every worker of the endpoint.
       properties:
         network:
@@ -4406,6 +4704,10 @@ components:
           items:
             $ref: '#/components/schemas/EndpointMount'
         global:
+          type: array
+          items:
+            $ref: '#/components/schemas/EndpointMount'
+        external:
           type: array
           items:
             $ref: '#/components/schemas/EndpointMount'
@@ -4430,6 +4732,15 @@ components:
         global:
           type: array
           maxItems: 1
+          items:
+            $ref: '#/components/schemas/EndpointMount'
+        external:
+          type: array
+          maxItems: 1
+          description: |
+            At most one external volume. Same rules as `global`: present
+            replaces, `[]` detaches, omitted leaves it, and it cannot be on the
+            endpoint together with a network or global volume.
           items:
             $ref: '#/components/schemas/EndpointMount'
     Registry:
@@ -5458,7 +5769,14 @@ components:
             $ref: '#/components/schemas/GpuType'
     CpuType:
       type: object
-      required: [id, name, group, vcpu, ramGbPerVcpu, price]
+      required:
+        - id
+        - name
+        - group
+        - vcpu
+        - ramGbPerVcpu
+        - maxContainerDiskGbPerVcpu
+        - price
       properties:
         id:
           type: string
@@ -5490,6 +5808,19 @@ components:
             count (within `vcpu.min`..`vcpu.max`) to get the total RAM
             for an instance of this flavor. May be fractional.
           examples: [2.5]
+        maxContainerDiskGbPerVcpu:
+          type: integer
+          description: |
+            Largest container disk in GB allowed per vCPU. Multiply by the
+            chosen vCPU count (within `vcpu.min`..`vcpu.max`) to get the
+            biggest container disk this flavor accepts, and raise the vCPU
+            count to raise that ceiling. An endpoint listing several CPU
+            configurations is held to the smallest of those products.
+            Applies to every CPU workload —
+            pods and serverless endpoints alike — on create and on update.
+            Attaching a network volume does not lift it; network volume
+            capacity is separate from container disk.
+          examples: [15]
         price:
           type: object
           required: [securePerVcpu, serverlessPerVcpu]
@@ -6103,7 +6434,7 @@ components:
         - $ref: '#/components/schemas/BillingTimeRange'
         - $ref: '#/components/schemas/PodBillingAmounts'
         - type: object
-          required: [podId]
+          required: [podId, timeBilledMs, diskSpaceBilledGb]
           properties:
             podId:
               type: string
@@ -6111,6 +6442,19 @@ components:
                 The pod this record bills. When the podId filter is set every record carries that id;
                 otherwise one record is emitted per pod per bucket.
               examples: [pod_abc123]
+            timeBilledMs:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Compute time billed for the pod in the bucket, in milliseconds.
+              examples: [43200000]
+            diskSpaceBilledGb:
+              type: integer
+              minimum: 0
+              description: >
+                Largest container disk size billed for the pod in the bucket, in GB; the pod volume is
+                not included. A size, not usage: it does not grow with the length of the bucket.
+              examples: [50]
     ServerlessBillingAmounts:
       type: object
       description: >
@@ -6153,7 +6497,7 @@ components:
         - $ref: '#/components/schemas/BillingTimeRange'
         - $ref: '#/components/schemas/ServerlessBillingAmounts'
         - type: object
-          required: [serverlessId]
+          required: [serverlessId, timeBilledMs, diskSpaceBilledGb]
           properties:
             serverlessId:
               type: string
@@ -6161,6 +6505,20 @@ components:
                 The serverless endpoint this record bills. When the serverlessId filter is set every record
                 carries that id; otherwise one record is emitted per serverless endpoint per bucket.
               examples: [ep_abc123]
+            timeBilledMs:
+              type: integer
+              format: int64
+              minimum: 0
+              description: >
+                Worker time billed for the endpoint in the bucket, summed across its workers, in milliseconds.
+              examples: [3600000]
+            diskSpaceBilledGb:
+              type: integer
+              minimum: 0
+              description: >
+                Largest worker disk size billed for the endpoint in the bucket, in GB. A size, not usage:
+                it does not grow with the length of the bucket or the number of workers.
+              examples: [20]
     EndpointBillingAmounts:
       type: object
       description: >
@@ -6207,7 +6565,7 @@ components:
         - $ref: '#/components/schemas/BillingTimeRange'
         - $ref: '#/components/schemas/NetworkVolumeBillingAmounts'
         - type: object
-          required: [networkVolumeId]
+          required: [networkVolumeId, timeBilledMs, diskSpaceBilledGb]
           properties:
             networkVolumeId:
               type: string
@@ -6215,6 +6573,22 @@ components:
                 The network volume this record bills. When the networkVolumeId filter is set every record
                 carries that id; otherwise one record is emitted per network volume per bucket.
               examples: [vol_abc123]
+            timeBilledMs:
+              type: integer
+              format: int64
+              minimum: 0
+              description: >
+                Storage time billed for the volume in the bucket, in milliseconds. Volumes are billed
+                hourly, so this is a whole number of hours. While the size stays the same, GB-hours are
+                diskSpaceBilledGb × timeBilledMs / 3,600,000.
+              examples: [86400000]
+            diskSpaceBilledGb:
+              type: integer
+              minimum: 0
+              description: >
+                Largest volume size billed in the bucket, in GB. A size, not usage: it does not grow with
+                the length of the bucket.
+              examples: [100]
     ClusterBillingAmounts:
       type: object
       description: >
@@ -6275,6 +6649,9 @@ components:
             podId:
               type: [string, 'null']
               description: The podId filter applied, if any.
+            gpuTypeId:
+              type: [string, 'null']
+              description: The gpuTypeId filter applied, if any.
     ServerlessBillingQuery:
       allOf:
         - $ref: '#/components/schemas/BillingQuery'
@@ -6283,6 +6660,9 @@ components:
             serverlessId:
               type: [string, 'null']
               description: The serverlessId filter applied, if any.
+            gpuTypeId:
+              type: [string, 'null']
+              description: The gpuTypeId filter applied, if any.
     NetworkVolumeBillingQuery:
       allOf:
         - $ref: '#/components/schemas/BillingQuery'
@@ -10488,6 +10868,7 @@ paths:
                           network:
                             - volumeId: 2q9m7x4c
                           global: []
+                          external: []
                         timeout: 300000
                         flashboot: 'OFF'
                         createdAt: '2026-06-01T12:00:00Z'
@@ -10673,6 +11054,7 @@ paths:
                       network:
                         - volumeId: 2q9m7x4c
                       global: []
+                      external: []
                     timeout: 300000
                     flashboot: 'OFF'
                     createdAt: '2026-06-01T12:00:00Z'
@@ -10717,6 +11099,7 @@ paths:
                     mounts:
                       network: []
                       global: []
+                      external: []
                     timeout: 300000
                     flashboot: 'OFF'
                     createdAt: '2026-06-01T12:00:00Z'
@@ -10821,6 +11204,7 @@ paths:
                       network:
                         - volumeId: 2q9m7x4c
                       global: []
+                      external: []
                     timeout: 300000
                     flashboot: 'OFF'
                     createdAt: '2026-06-01T12:00:00Z'
@@ -10985,6 +11369,7 @@ paths:
                       network:
                         - volumeId: 2q9m7x4c
                       global: []
+                      external: []
                     timeout: 300000
                     flashboot: 'OFF'
                     createdAt: '2026-06-01T12:00:00Z'
@@ -11286,7 +11671,7 @@ paths:
                     builds:
                       - id: build_abc123
                         status: COMPLETED
-                        commitHash: abc1234
+                        commitHash: 9f2c1ab4e7d03b5a6c8e1f20d4a9b7c3e5f60812
                         commitMessage: bump model
                         branch: main
                         commitDate: '2026-06-01T12:00:00Z'
@@ -11364,7 +11749,7 @@ paths:
                   value:
                     id: build_abc123
                     status: COMPLETED
-                    commitHash: abc1234
+                    commitHash: 9f2c1ab4e7d03b5a6c8e1f20d4a9b7c3e5f60812
                     commitMessage: bump model
                     branch: main
                     commitDate: '2026-06-01T12:00:00Z'
@@ -12895,6 +13280,457 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /v2/external-volumes:
+    get:
+      operationId: listExternalVolumes
+      x-runpod-scope: volumes:read
+      summary: List external volumes
+      x-mint:
+        metadata:
+          description: List the external volumes (customer-owned storage) registered to your Runpod account
+            through the REST API, using cursor pagination to retrieve additional results.
+      description: |
+        Returns the external volumes registered to the authenticated account,
+        cursor-paginated newest-first; an omitted `limit` defaults to 1000.
+        Follow `pagination.nextCursor` until `hasNextPage` is false.
+      tags: [External Volumes]
+      parameters:
+        - $ref: '#/components/parameters/PaginationCursor'
+        - $ref: '#/components/parameters/PaginationLimit'
+      responses:
+        '200':
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListExternalVolumesResponse'
+              examples:
+                externalVolumes:
+                  summary: Successful response
+                  value:
+                    externalVolumes:
+                      - id: ext_abc
+                        name: training-data
+                        connection:
+                          protocol: S3
+                          bucket: acme-ml
+                          endpointUrl: https://s3.amazonaws.com
+                          region: null
+                          prefix: datasets
+                          authentication:
+                            type: ACCESS_KEY
+                            accessKeyId: AKIAIOSFODNN7EXAMPLE
+                        createdAt: '2026-10-20T00:00:00Z'
+                        createdByUserId: user_123
+                    pagination:
+                      nextCursor: null
+                      hasNextPage: false
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '413':
+          $ref: '#/components/responses/ResponseTooLargeError'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntityError'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
+        default:
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: Error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: createExternalVolume
+      x-runpod-scope: secrets:write
+      summary: Register an external volume
+      x-mint:
+        metadata:
+          description: Register customer-owned storage, such as an S3-compatible bucket, as a Runpod external
+            volume through the REST API so Pods and Serverless workers can mount it.
+      description: |
+        Registers storage you own, such as an S3-compatible bucket, as an
+        external volume that pods and serverless endpoints can mount. Runpod
+        checks that the authentication can read the storage before anything
+        is saved; rejected authentication or unreachable storage fails with
+        `400`. Runpod never creates, empties or deletes the storage. Requires an organization
+        account whose plan includes external volumes.
+
+        Returns `201` with the registered volume, including its assigned
+        `id`. The secret access key is never returned.
+      tags: [External Volumes]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateExternalVolumeRequest'
+            examples:
+              s3AccessKey:
+                summary: Amazon S3 bucket with an access key pair
+                value:
+                  name: training-data
+                  connection:
+                    protocol: S3
+                    bucket: acme-ml
+                    prefix: datasets
+                    authentication:
+                      type: ACCESS_KEY
+                      accessKeyId: AKIAIOSFODNN7EXAMPLE
+                      secretAccessKey: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+      responses:
+        '201':
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalVolume'
+              examples:
+                externalVolume:
+                  summary: Successful response
+                  value:
+                    id: ext_abc
+                    name: training-data
+                    connection:
+                      protocol: S3
+                      bucket: acme-ml
+                      endpointUrl: https://s3.amazonaws.com
+                      region: null
+                      prefix: datasets
+                      authentication:
+                        type: ACCESS_KEY
+                        accessKeyId: AKIAIOSFODNN7EXAMPLE
+                    createdAt: '2026-10-20T00:00:00Z'
+                    createdByUserId: user_123
+        '400':
+          $ref: '#/components/responses/BadRequestError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '413':
+          $ref: '#/components/responses/RequestTooLargeError'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntityError'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
+        default:
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: Error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v2/external-volumes/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: External volume identifier
+        example: ext_abc
+    get:
+      operationId: getExternalVolume
+      x-runpod-scope: volumes:read
+      summary: Get an external volume
+      x-mint:
+        metadata:
+          description: Retrieve a Runpod external volume by its ID through the REST API, including its
+            connection and creation details.
+      description: Returns a single external volume by ID.
+      tags: [External Volumes]
+      responses:
+        '200':
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalVolume'
+              examples:
+                externalVolume:
+                  summary: Successful response
+                  value:
+                    id: ext_abc
+                    name: training-data
+                    connection:
+                      protocol: S3
+                      bucket: acme-ml
+                      endpointUrl: https://s3.amazonaws.com
+                      region: null
+                      prefix: datasets
+                      authentication:
+                        type: ACCESS_KEY
+                        accessKeyId: AKIAIOSFODNN7EXAMPLE
+                    createdAt: '2026-10-20T00:00:00Z'
+                    createdByUserId: user_123
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
+        default:
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: Error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: updateExternalVolume
+      x-runpod-scope: volumes:write
+      summary: Update an external volume
+      x-mint:
+        metadata:
+          description: Rename a Runpod external volume by ID through the REST API, updating its name while
+            leaving its connection unchanged.
+      description: |
+        Updates mutable fields on an external volume. Only provided fields are
+        changed. The connection is fixed at registration.
+      tags: [External Volumes]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateExternalVolumeRequest'
+            examples:
+              renameExternalVolume:
+                summary: Rename external volume
+                value:
+                  name: renamed-volume
+      responses:
+        '200':
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalVolume'
+              examples:
+                externalVolume:
+                  summary: Successful response
+                  value:
+                    id: ext_abc
+                    name: renamed-volume
+                    connection:
+                      protocol: S3
+                      bucket: acme-ml
+                      endpointUrl: https://s3.amazonaws.com
+                      region: null
+                      prefix: datasets
+                      authentication:
+                        type: ACCESS_KEY
+                        accessKeyId: AKIAIOSFODNN7EXAMPLE
+                    createdAt: '2026-10-20T00:00:00Z'
+                    createdByUserId: user_123
+        '400':
+          $ref: '#/components/responses/BadRequestError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '413':
+          $ref: '#/components/responses/RequestTooLargeError'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntityError'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
+        default:
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: Error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      operationId: deleteExternalVolume
+      x-runpod-scope: volumes:write
+      summary: Unregister an external volume
+      x-mint:
+        metadata:
+          description: Unregister a Runpod external volume through the REST API after removing Pod and
+            Serverless attachments; the storage and its data are left untouched.
+      description: |
+        Unregisters an external volume. The storage and its data are left
+        untouched. Fails with `409` while the volume is still mounted:
+        terminate every pod that mounts it (stopped pods count) and detach it
+        from every serverless endpoint first. Nothing is detached or
+        terminated on your behalf.
+      tags: [External Volumes]
+      responses:
+        '204':
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: Deleted. Response has no body.
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: The volume is still mounted by a pod or serverless endpoint.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
+        default:
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: Error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v2/external-volumes/{id}/authentication:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: External volume identifier
+        example: ext_abc
+    put:
+      operationId: updateExternalVolumeAuthentication
+      x-runpod-scope: secrets:write
+      summary: Replace an external volume's authentication
+      x-mint:
+        metadata:
+          description: Replace the authentication Runpod uses to reach an external volume's storage through
+            the REST API, checked against the storage before it is saved.
+      description: |
+        Replaces the volume's whole `authentication`, including its `type`.
+        The new authentication is checked against the storage first; on
+        failure the stored authentication is unchanged and the request fails
+        with `400`. Pods and serverless workers started afterwards use the new
+        authentication; running ones keep the old one until they restart.
+      tags: [External Volumes]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateExternalVolumeAuthenticationRequest'
+            examples:
+              accessKey:
+                summary: Replace the access key pair
+                value:
+                  protocol: S3
+                  authentication:
+                    type: ACCESS_KEY
+                    accessKeyId: AKIAIOSFODNN7EXAMPLE
+                    secretAccessKey: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+      responses:
+        '200':
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalVolume'
+              examples:
+                externalVolume:
+                  summary: Successful response
+                  value:
+                    id: ext_abc
+                    name: training-data
+                    connection:
+                      protocol: S3
+                      bucket: acme-ml
+                      endpointUrl: https://s3.amazonaws.com
+                      region: null
+                      prefix: datasets
+                      authentication:
+                        type: ACCESS_KEY
+                        accessKeyId: AKIAIOSFODNN7EXAMPLE
+                    createdAt: '2026-10-20T00:00:00Z'
+                    createdByUserId: user_123
+        '400':
+          $ref: '#/components/responses/BadRequestError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '413':
+          $ref: '#/components/responses/RequestTooLargeError'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntityError'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsError'
+        default:
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: Error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /v2/registries:
     get:
       operationId: listRegistries
@@ -13534,6 +14370,7 @@ paths:
                           min: 2
                           max: 32
                         ramGbPerVcpu: 2.5
+                        maxContainerDiskGbPerVcpu: 10
                         price:
                           securePerVcpu: 0.04
                           serverlessPerVcpu: 0.03
@@ -13605,6 +14442,7 @@ paths:
                       min: 2
                       max: 32
                     ramGbPerVcpu: 2.5
+                    maxContainerDiskGbPerVcpu: 10
                     price:
                       securePerVcpu: 0.04
                       serverlessPerVcpu: 0.03
@@ -15961,9 +16799,10 @@ paths:
       description: >
         Returns pod-only billing detail for the authenticated user, split into time buckets by startTime/endTime
         with bucketSize or by lastN recent buckets. Use podId to narrow the response to one GPU or CPU
-        pod; without it, records are emitted per pod per bucket. Each record includes podId, GPU, CPU,
-        disk, and total amounts, while metadata echoes the resolved query and totals across the pod records.
-        Use listBilling when you need aggregate spend across every billable resource family.
+        pod; without it, records are emitted per pod per bucket; gpuTypeId narrows it to one GPU type.
+        Each record includes podId, GPU, CPU, disk, and total amounts, plus the time and disk size billed,
+        while metadata echoes the resolved query and totals across the pod records. Use listBilling when
+        you need aggregate spend across every billable resource family.
       tags: [Billing]
       parameters:
         - $ref: '#/components/parameters/BillingStartTime'
@@ -15977,6 +16816,7 @@ paths:
           schema:
             type: string
           example: pod_abc123
+        - $ref: '#/components/parameters/BillingGpuTypeId'
       responses:
         '200':
           headers:
@@ -16001,6 +16841,8 @@ paths:
                         gpuAmount: 11.1
                         cpuAmount: 0
                         diskAmount: 1.24
+                        timeBilledMs: 43200000
+                        diskSpaceBilledGb: 50
                     metadata:
                       query:
                         startTime: '2026-06-01T00:00:00Z'
@@ -16043,9 +16885,10 @@ paths:
       description: >
         Returns serverless endpoint billing detail for the authenticated user, split into time buckets
         by startTime/endTime with bucketSize or by lastN recent buckets. Use serverlessId to filter to
-        one endpoint; without it, records are emitted per serverless endpoint per bucket. Each record
-        reports endpoint-level GPU, CPU, disk, and total amounts. This is distinct from pod billing, which
-        covers standalone GPU and CPU pod costs rather than serverless endpoint workloads.
+        one endpoint; without it, records are emitted per serverless endpoint per bucket; gpuTypeId narrows
+        it to one GPU type. Each record reports endpoint-level GPU, CPU, disk, and total amounts, plus
+        the worker time and disk size billed. This is distinct from pod billing, which covers standalone
+        GPU and CPU pod costs rather than serverless endpoint workloads.
       tags: [Billing]
       parameters:
         - $ref: '#/components/parameters/BillingStartTime'
@@ -16059,6 +16902,7 @@ paths:
           schema:
             type: string
           example: jpnw0v75y3qoql
+        - $ref: '#/components/parameters/BillingGpuTypeId'
       responses:
         '200':
           headers:
@@ -16084,6 +16928,8 @@ paths:
                         cpuAmount: 0
                         diskAmount: 0.4
                         feeAmount: 0
+                        timeBilledMs: 3600000
+                        diskSpaceBilledGb: 20
                     metadata:
                       query:
                         startTime: '2026-06-01T00:00:00Z'
@@ -16193,8 +17039,9 @@ paths:
         Returns network volume billing history for the authenticated user, split into time buckets by
         startTime/endTime with bucketSize or by lastN recent buckets. Use networkVolumeId to filter to
         one volume; without it, records are emitted per volume per bucket. Each record includes standard
-        storage, high-performance storage, and total amounts, while metadata reports the resolved query,
-        distinct volume count, and totals across the returned records.
+        storage, high-performance storage, and total amounts, plus the storage time and volume size billed,
+        while metadata reports the resolved query, distinct volume count, and totals across the returned
+        records.
       tags: [Billing]
       parameters:
         - $ref: '#/components/parameters/BillingStartTime'
@@ -16231,6 +17078,8 @@ paths:
                         totalAmount: 5.79
                         standardAmount: 0
                         highPerformanceAmount: 5.79
+                        timeBilledMs: 86400000
+                        diskSpaceBilledGb: 100
                     metadata:
                       query:
                         startTime: '2026-06-01T00:00:00Z'
