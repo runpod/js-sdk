@@ -125,4 +125,16 @@ describe("REST v2 client", () => {
     expect(sdk.api).toBe(sdk.api);
     expect(calls).toHaveLength(1);
   });
+
+  it("falls back to RUNPOD_API_KEY when no key is passed", async () => {
+    vi.stubEnv("RUNPOD_API_KEY", "env-key");
+    try {
+      const calls = mockFetch([() => Response.json([])]);
+      const sdk = runpodSdk(undefined as unknown as string, { apiBaseUrl: "https://rest.example" });
+      await sdk.api.GET("/v2/pods");
+      expect(calls[0].headers.get("authorization")).toBe("Bearer env-key");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

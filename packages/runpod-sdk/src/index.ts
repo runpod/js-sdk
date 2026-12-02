@@ -41,7 +41,7 @@ export class RunpodSdk {
 
   /** The typed REST v2 client, for pods, endpoints, templates, volumes, and more. */
   get api(): RunpodClient {
-    this.restClient ??= createRunpodClient({ apiKey: this.apiKey, baseUrl: this.apiBaseUrl });
+    this.restClient ??= createRunpodClient({ apiKey: this.apiKey || undefined, baseUrl: this.apiBaseUrl });
     return this.restClient;
   }
 }

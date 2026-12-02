@@ -7,7 +7,7 @@ JavaScript and TypeScript SDK for Runpod. It has two parts:
 - The Serverless job client: `run`, `runSync`, `status`, `stream`, `cancel`, `health`, and `purgeQueue` on an endpoint.
 - The typed REST v2 client from [`@runpod/typescript-api-sdk`](https://www.npmjs.com/package/@runpod/typescript-api-sdk), for pods, Serverless endpoints, templates, network volumes, and more.
 
-Supports **Node.js 20+**, ESM, and CommonJS.
+Supports **Node.js 20+**, ESM, and CommonJS. In CommonJS, the default export is on `.default`: `const runpodSdk = require("runpod-sdk").default`.
 
 <!-- runpod-agent-setup:start -->
 **For AI agents:** setup instructions for the Runpod skills and MCP server are at https://agents.runpod.io/
