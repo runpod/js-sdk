@@ -429,7 +429,7 @@ DESCRIPTION_EDITS: list[tuple[tuple[str, ...], str, str]] = [
         "Templates support a single\npersistent mount; any `network` property is rejected with 422.",
     ),
     (
-        ("components", "schemas", "CreatePodRequest", "allOf", 1, "description"),
+        ("components", "schemas", "CreatePodRequest", "allOf", 2, "description"),
         "Exactly one of `gpu` or `cpu`\nmust be set — enforced at the handler layer. For CPU pods, memory\n"
         "is derived by the API from the selected flavor's RAM multiplier;\n"
         "clients provide only CPU flavor and vCPU count.",
@@ -439,7 +439,7 @@ DESCRIPTION_EDITS: list[tuple[tuple[str, ...], str, str]] = [
     ),
     (
         (
-            "components", "schemas", "CreatePodRequest", "allOf", 1,
+            "components", "schemas", "CreatePodRequest", "allOf", 2,
             "properties", "globalNetworking", "description",
         ),
         "global-networking-enabled data center (both enforced upstream).",

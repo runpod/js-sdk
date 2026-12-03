@@ -1642,6 +1642,109 @@ export interface paths {
         patch: operations["updateGlobalVolume"];
         trace?: never;
     };
+    "/v2/external-volumes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List external volumes
+         * @description Returns the external volumes registered to the authenticated account,
+         *     cursor-paginated newest-first; an omitted `limit` defaults to 1000.
+         *     Follow `pagination.nextCursor` until `hasNextPage` is false.
+         */
+        get: operations["listExternalVolumes"];
+        put?: never;
+        /**
+         * Register an external volume
+         * @description Registers storage you own, such as an S3-compatible bucket, as an
+         *     external volume that pods and serverless endpoints can mount. Runpod
+         *     checks that the authentication can read the storage before anything
+         *     is saved; rejected authentication or unreachable storage fails with
+         *     `400`. Runpod never creates, empties or deletes the storage. Requires an organization
+         *     account whose plan includes external volumes.
+         *
+         *     Returns `201` with the registered volume, including its assigned
+         *     `id`. The secret access key is never returned.
+         */
+        post: operations["createExternalVolume"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v2/external-volumes/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description External volume identifier
+                 * @example ext_abc
+                 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Get an external volume
+         * @description Returns a single external volume by ID.
+         */
+        get: operations["getExternalVolume"];
+        put?: never;
+        post?: never;
+        /**
+         * Unregister an external volume
+         * @description Unregisters an external volume. The storage and its data are left
+         *     untouched. Fails with `409` while the volume is still mounted:
+         *     terminate every pod that mounts it (stopped pods count) and detach it
+         *     from every serverless endpoint first. Nothing is detached or
+         *     terminated on your behalf.
+         */
+        delete: operations["deleteExternalVolume"];
+        options?: never;
+        head?: never;
+        /**
+         * Update an external volume
+         * @description Updates mutable fields on an external volume. Only provided fields are
+         *     changed. The connection is fixed at registration.
+         */
+        patch: operations["updateExternalVolume"];
+        trace?: never;
+    };
+    "/v2/external-volumes/{id}/authentication": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description External volume identifier
+                 * @example ext_abc
+                 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace an external volume's authentication
+         * @description Replaces the volume's whole `authentication`, including its `type`.
+         *     The new authentication is checked against the storage first; on
+         *     failure the stored authentication is unchanged and the request fails
+         *     with `400`. Pods and serverless workers started afterwards use the new
+         *     authentication; running ones keep the old one until they restart.
+         */
+        put: operations["updateExternalVolumeAuthentication"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v2/registries": {
         parameters: {
             query?: never;
@@ -2479,7 +2582,7 @@ export interface paths {
         };
         /**
          * Get pod billing history
-         * @description Returns pod-only billing detail for the authenticated user, split into time buckets by startTime/endTime with bucketSize or by lastN recent buckets. Use podId to narrow the response to one GPU or CPU pod; without it, records are emitted per pod per bucket. Each record includes podId, GPU, CPU, disk, and total amounts, while metadata echoes the resolved query and totals across the pod records. Use listBilling when you need aggregate spend across every billable resource family.
+         * @description Returns pod-only billing detail for the authenticated user, split into time buckets by startTime/endTime with bucketSize or by lastN recent buckets. Use podId to narrow the response to one GPU or CPU pod; without it, records are emitted per pod per bucket; gpuTypeId narrows it to one GPU type. Each record includes podId, GPU, CPU, disk, and total amounts, plus the time and disk size billed, while metadata echoes the resolved query and totals across the pod records. Use listBilling when you need aggregate spend across every billable resource family.
          */
         get: operations["listPodBilling"];
         put?: never;
@@ -2499,7 +2602,7 @@ export interface paths {
         };
         /**
          * Get serverless billing history
-         * @description Returns serverless endpoint billing detail for the authenticated user, split into time buckets by startTime/endTime with bucketSize or by lastN recent buckets. Use serverlessId to filter to one endpoint; without it, records are emitted per serverless endpoint per bucket. Each record reports endpoint-level GPU, CPU, disk, and total amounts. This is distinct from pod billing, which covers standalone GPU and CPU pod costs rather than serverless endpoint workloads.
+         * @description Returns serverless endpoint billing detail for the authenticated user, split into time buckets by startTime/endTime with bucketSize or by lastN recent buckets. Use serverlessId to filter to one endpoint; without it, records are emitted per serverless endpoint per bucket; gpuTypeId narrows it to one GPU type. Each record reports endpoint-level GPU, CPU, disk, and total amounts, plus the worker time and disk size billed. This is distinct from pod billing, which covers standalone GPU and CPU pod costs rather than serverless endpoint workloads.
          */
         get: operations["listServerlessBilling"];
         put?: never;
@@ -2539,7 +2642,7 @@ export interface paths {
         };
         /**
          * Get network volume billing history
-         * @description Returns network volume billing history for the authenticated user, split into time buckets by startTime/endTime with bucketSize or by lastN recent buckets. Use networkVolumeId to filter to one volume; without it, records are emitted per volume per bucket. Each record includes standard storage, high-performance storage, and total amounts, while metadata reports the resolved query, distinct volume count, and totals across the returned records.
+         * @description Returns network volume billing history for the authenticated user, split into time buckets by startTime/endTime with bucketSize or by lastN recent buckets. Use networkVolumeId to filter to one volume; without it, records are emitted per volume per bucket. Each record includes standard storage, high-performance storage, and total amounts, plus the storage time and volume size billed, while metadata reports the resolved query, distinct volume count, and totals across the returned records.
          */
         get: operations["listNetworkVolumeBilling"];
         put?: never;
@@ -2917,7 +3020,9 @@ export interface components {
              */
             entrypoint?: string[];
             /**
-             * @description Container disk in GB (ephemeral, wiped on restart)
+             * @description Container disk in GB (ephemeral, wiped on restart). On CPU, bounded
+             *     by the selected vCPU count times `maxContainerDiskGbPerVcpu` from
+             *     `GET /v2/catalog/cpus`; a larger value is a 400.
              * @example 50
              */
             disk?: number;
@@ -3003,6 +3108,14 @@ export interface components {
              *     attached. Same PATCH rules as `network`.
              */
             global?: components["schemas"]["GlobalMount"][];
+            /**
+             * @description At most one external volume, with no data center constraint. A
+             *     pod mounts at most one global or external volume, so `external`
+             *     cannot be combined with `global`; it is combinable with
+             *     `network` but not with `persistent` (both rejected with 400).
+             *     Same PATCH rules as `global`.
+             */
+            external?: components["schemas"]["ExternalMount"][];
         };
         /**
          * @description Storage mounts attached to a template. Templates support a single
@@ -3067,6 +3180,22 @@ export interface components {
             path?: string;
         };
         /**
+         * @description Reference to an ExternalVolume. On a pod, the volume can be mounted,
+         *     moved, or unmounted after creation (see `UpdatePodMounts`).
+         */
+        ExternalMount: {
+            /**
+             * @description ID of an existing ExternalVolume.
+             * @example ext_abc
+             */
+            volumeId: string;
+            /**
+             * @description Mount path inside the container. Optional; a default is chosen for you when omitted.
+             * @example /data
+             */
+            path?: string;
+        };
+        /**
          * @description Changes to a pod's mounts. Each entry names one volume by `volumeId`
          *     and changes only that volume; volumes that are not listed, and kinds
          *     that are omitted, are left as they are. Omitting `mounts` or sending
@@ -3101,6 +3230,12 @@ export interface components {
              *     most 1 afterwards.
              */
             global?: components["schemas"]["GlobalMountPatch"][];
+            /**
+             * @description External volumes to mount, move, or unmount. Up to 2 entries, so a
+             *     request can swap the external volume. Afterwards the pod can hold
+             *     at most one global or external volume.
+             */
+            external?: components["schemas"]["ExternalMountPatch"][];
         };
         /**
          * @description Adds the pod's volume disk, grows it, or moves it. Adding a disk
@@ -3147,6 +3282,21 @@ export interface components {
             /**
              * @description ID of an existing GlobalVolume.
              * @example gsb_abc
+             */
+            volumeId: string;
+            /**
+             * @description Mount path inside the container. Optional; when mounting, a default is chosen for you if omitted.
+             * @example /data
+             */
+            path?: string;
+            /** @description Unmount the volume. Cannot be combined with `path`. */
+            remove?: boolean;
+        };
+        /** @description Mounts, moves, or unmounts the pod's external volume. */
+        ExternalMountPatch: {
+            /**
+             * @description ID of an existing ExternalVolume.
+             * @example ext_abc
              */
             volumeId: string;
             /**
@@ -3937,8 +4087,8 @@ export interface components {
             id: string;
             status: components["schemas"]["BuildState"];
             /**
-             * @description Short hash of the commit that triggered the build.
-             * @example abc1234
+             * @description Full SHA of the commit that triggered the build.
+             * @example 9f2c1ab4e7d03b5a6c8e1f20d4a9b7c3e5f60812
              */
             commitHash?: string | null;
             /** @example bump model */
@@ -4478,7 +4628,9 @@ export interface components {
              */
             args: string;
             /**
-             * @description Container disk in GB (ephemeral, wiped on restart)
+             * @description Container disk in GB (ephemeral, wiped on restart). On CPU, bounded
+             *     by the selected vCPU count times `maxContainerDiskGbPerVcpu` from
+             *     `GET /v2/catalog/cpus`; a larger value is a 400.
              * @example 50
              */
             disk: number;
@@ -4571,7 +4723,7 @@ export interface components {
              */
             startedAt: string | null;
         });
-        CreatePodRequest: components["schemas"]["ContainerConfig"] & {
+        CreatePodRequest: components["schemas"]["ContainerConfig"] & unknown & {
             /** @example my-training-pod */
             name: string;
             /**
@@ -5125,7 +5277,9 @@ export interface components {
              */
             args: string;
             /**
-             * @description Container disk in GB (ephemeral, wiped on restart)
+             * @description Container disk in GB (ephemeral, wiped on restart). On CPU, bounded
+             *     by the selected vCPU count times `maxContainerDiskGbPerVcpu` from
+             *     `GET /v2/catalog/cpus`; a larger value is a 400.
              * @example 50
              */
             disk: number;
@@ -5382,6 +5536,160 @@ export interface components {
             globalVolumes: components["schemas"]["GlobalVolume"][];
             pagination: components["schemas"]["Pagination"];
         };
+        ExternalVolume: {
+            /**
+             * @description Unique external volume identifier
+             * @example ext_abc
+             */
+            id: string;
+            /**
+             * @description Human-readable name
+             * @example training-data
+             */
+            name: string;
+            connection: components["schemas"]["ExternalVolumeConnection"];
+            /**
+             * Format: date-time
+             * @description When the volume was registered
+             */
+            createdAt: string;
+            /**
+             * @description ID of the user who registered the volume, if known
+             * @example user_123
+             */
+            createdByUserId: string | null;
+        };
+        /**
+         * @description Where the volume's storage is and how Runpod reaches it — a discriminated union
+         *     on `protocol`. Clients should ignore volumes whose `protocol` they do
+         *     not recognize.
+         */
+        ExternalVolumeConnection: components["schemas"]["S3Connection"];
+        S3Connection: {
+            /**
+             * @description Connection discriminator. Always `S3` for this variant. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            protocol: "S3";
+            /** @example acme-ml */
+            bucket: string;
+            /**
+             * @description S3 endpoint, such as `https://s3.us-west-004.backblazeb2.com`.
+             *     `https://s3.amazonaws.com` when the volume was registered without
+             *     one (Amazon S3).
+             * @example https://s3.us-west-004.backblazeb2.com
+             */
+            endpointUrl: string;
+            /**
+             * @description Bucket region; null when it is detected at mount.
+             * @example us-east-1
+             */
+            region: string | null;
+            /**
+             * @description Key prefix mounted as the volume root; empty for the whole bucket.
+             * @example datasets
+             */
+            prefix: string;
+            authentication: components["schemas"]["S3Authentication"];
+        };
+        /** @description How Runpod authenticates to the bucket — a discriminated union on `type`. */
+        S3Authentication: components["schemas"]["S3AccessKeyAuthentication"];
+        /** @description An access key pair. The secret access key is never returned. */
+        S3AccessKeyAuthentication: {
+            /**
+             * @description Authentication discriminator. Always `ACCESS_KEY` for this variant. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "ACCESS_KEY";
+            /** @example AKIAIOSFODNN7EXAMPLE */
+            accessKeyId: string;
+        };
+        /** @description Where the volume's storage is and how to reach it — a discriminated union on `protocol`. */
+        ExternalVolumeConnectionInput: components["schemas"]["S3ConnectionInput"];
+        S3ConnectionInput: {
+            /**
+             * @description Connection discriminator. Always `S3` for this variant. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            protocol: "S3";
+            /**
+             * @description Bucket name, up to 63 characters.
+             * @example acme-ml
+             */
+            bucket: string;
+            /**
+             * @description S3 endpoint, a public HTTPS address. Omit for Amazon S3.
+             * @example https://s3.us-west-004.backblazeb2.com
+             */
+            endpointUrl?: string;
+            /**
+             * @description Bucket region. Omit to detect it at mount.
+             * @example us-east-1
+             */
+            region?: string;
+            /**
+             * @description Key prefix to mount as the volume root. Omit for the whole bucket.
+             *     Leading and trailing slashes are dropped: `/datasets/` is stored
+             *     as `datasets`.
+             * @example datasets
+             */
+            prefix?: string;
+            authentication: components["schemas"]["S3AuthenticationInput"];
+        };
+        /** @description How Runpod authenticates to the bucket — a discriminated union on `type`. */
+        S3AuthenticationInput: components["schemas"]["S3AccessKeyAuthenticationInput"];
+        /**
+         * @description An access key pair scoped to the bucket. Runpod checks that it can
+         *     list and read under the prefix before saving it.
+         */
+        S3AccessKeyAuthenticationInput: {
+            /**
+             * @description Authentication discriminator. Always `ACCESS_KEY` for this variant. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "ACCESS_KEY";
+            /** @example AKIAIOSFODNN7EXAMPLE */
+            accessKeyId: string;
+            /** @description Write-only; never returned. */
+            secretAccessKey: string;
+        };
+        CreateExternalVolumeRequest: {
+            /**
+             * @description Human-readable name, 1–191 characters with at least one non-whitespace character. Leading and trailing whitespace is trimmed.
+             * @example training-data
+             */
+            name: string;
+            connection: components["schemas"]["ExternalVolumeConnectionInput"];
+        };
+        /**
+         * @description Only the provided fields are updated. At least one field must be
+         *     present; an empty body is rejected. The connection is fixed at
+         *     registration: register the storage again to change it.
+         */
+        UpdateExternalVolumeRequest: {
+            /**
+             * @description New human-readable name, 1–191 characters with at least one non-whitespace character. Leading and trailing whitespace is trimmed.
+             * @example renamed-volume
+             */
+            name?: string;
+        };
+        /**
+         * @description The volume's new authentication, under the volume's `protocol` — a
+         *     discriminated union on `protocol`.
+         */
+        UpdateExternalVolumeAuthenticationRequest: components["schemas"]["S3AuthenticationUpdate"];
+        S3AuthenticationUpdate: {
+            /**
+             * @description The volume's protocol. Always `S3` for this variant. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            protocol: "S3";
+            authentication: components["schemas"]["S3AuthenticationInput"];
+        };
+        ListExternalVolumesResponse: {
+            externalVolumes: components["schemas"]["ExternalVolume"][];
+            pagination: components["schemas"]["Pagination"];
+        };
         /** @description A volume mounted on every worker, always at `/runpod-volume`. */
         EndpointMount: {
             /**
@@ -5394,6 +5702,7 @@ export interface components {
         EndpointMounts: {
             network: components["schemas"]["EndpointMount"][];
             global: components["schemas"]["EndpointMount"][];
+            external: components["schemas"]["EndpointMount"][];
         };
         /**
          * @description Volumes to mount on the endpoint's workers. A `network` or `global`
@@ -5409,6 +5718,12 @@ export interface components {
             /** @description Network volumes, at most one per data center. */
             network?: components["schemas"]["EndpointMount"][];
             global?: components["schemas"]["EndpointMount"][];
+            /**
+             * @description At most one external volume. Same rules as `global`: present
+             *     replaces, `[]` detaches, omitted leaves it, and it cannot be on the
+             *     endpoint together with a network or global volume.
+             */
+            external?: components["schemas"]["EndpointMount"][];
         };
         Registry: {
             /** @example reg_abc */
@@ -6198,6 +6513,19 @@ export interface components {
              * @example 2.5
              */
             ramGbPerVcpu: number;
+            /**
+             * @description Largest container disk in GB allowed per vCPU. Multiply by the
+             *     chosen vCPU count (within `vcpu.min`..`vcpu.max`) to get the
+             *     biggest container disk this flavor accepts, and raise the vCPU
+             *     count to raise that ceiling. An endpoint listing several CPU
+             *     configurations is held to the smallest of those products.
+             *     Applies to every CPU workload —
+             *     pods and serverless endpoints alike — on create and on update.
+             *     Attaching a network volume does not lift it; network volume
+             *     capacity is separate from container disk.
+             * @example 15
+             */
+            maxContainerDiskGbPerVcpu: number;
             price: {
                 /**
                  * Format: float
@@ -6604,6 +6932,17 @@ export interface components {
              * @example pod_abc123
              */
             podId: string;
+            /**
+             * Format: int64
+             * @description Compute time billed for the pod in the bucket, in milliseconds.
+             * @example 43200000
+             */
+            timeBilledMs: number;
+            /**
+             * @description Largest container disk size billed for the pod in the bucket, in GB; the pod volume is not included. A size, not usage: it does not grow with the length of the bucket.
+             * @example 50
+             */
+            diskSpaceBilledGb: number;
         };
         /** @description Serverless cost components, inclusive of platform charges. Backs a record's amounts and the metadata totals. */
         ServerlessBillingAmounts: {
@@ -6642,6 +6981,17 @@ export interface components {
              * @example ep_abc123
              */
             serverlessId: string;
+            /**
+             * Format: int64
+             * @description Worker time billed for the endpoint in the bucket, summed across its workers, in milliseconds.
+             * @example 3600000
+             */
+            timeBilledMs: number;
+            /**
+             * @description Largest worker disk size billed for the endpoint in the bucket, in GB. A size, not usage: it does not grow with the length of the bucket or the number of workers.
+             * @example 20
+             */
+            diskSpaceBilledGb: number;
         };
         /** @description Runpod public endpoint cost. Backs a record's amounts and the metadata totals. */
         EndpointBillingAmounts: {
@@ -6680,6 +7030,17 @@ export interface components {
              * @example vol_abc123
              */
             networkVolumeId: string;
+            /**
+             * Format: int64
+             * @description Storage time billed for the volume in the bucket, in milliseconds. Volumes are billed hourly, so this is a whole number of hours. While the size stays the same, GB-hours are diskSpaceBilledGb × timeBilledMs / 3,600,000.
+             * @example 86400000
+             */
+            timeBilledMs: number;
+            /**
+             * @description Largest volume size billed in the bucket, in GB. A size, not usage: it does not grow with the length of the bucket.
+             * @example 100
+             */
+            diskSpaceBilledGb: number;
         };
         /** @description Cluster cost components (GPU-only, no CPU). Backs a record's amounts and the metadata totals. */
         ClusterBillingAmounts: {
@@ -6720,10 +7081,14 @@ export interface components {
         PodBillingQuery: components["schemas"]["BillingQuery"] & {
             /** @description The podId filter applied, if any. */
             podId?: string | null;
+            /** @description The gpuTypeId filter applied, if any. */
+            gpuTypeId?: string | null;
         };
         ServerlessBillingQuery: components["schemas"]["BillingQuery"] & {
             /** @description The serverlessId filter applied, if any. */
             serverlessId?: string | null;
+            /** @description The gpuTypeId filter applied, if any. */
+            gpuTypeId?: string | null;
         };
         NetworkVolumeBillingQuery: components["schemas"]["BillingQuery"] & {
             /** @description The networkVolumeId filter applied, if any. */
@@ -7044,6 +7409,11 @@ export interface components {
          * @example 30
          */
         BillingLastN: number;
+        /**
+         * @description Filter to spend on one GPU type, as returned by GET /v2/catalog/gpus. CPU pods and CPU serverless workers have no GPU type, so their spend is left out when this is set.
+         * @example NVIDIA GeForce RTX 4090
+         */
+        BillingGpuTypeId: string;
         /**
          * @description Start of the window (RFC 3339), inclusive. Defaults to 24 hours before endTime, rounded down to the start of an interval bucket. Must be within the last 90 days.
          * @example 2026-10-11T00:00:00Z
@@ -11405,6 +11775,293 @@ export interface operations {
             };
         };
     };
+    listExternalVolumes: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Opaque resume cursor — pass the previous response's `pagination.nextCursor` through verbatim; omit for the first page. A cursor is only valid for the operation and parameters that issued it; a malformed or foreign cursor is rejected with 422.
+                 * @example Y3JlYXRlZEF0PTE3NDg3ODA0MDA
+                 */
+                cursor?: components["parameters"]["PaginationCursor"];
+                /**
+                 * @description Page size, 1–1000. Defaults to 1000 when omitted.
+                 * @example 50
+                 */
+                limit?: components["parameters"]["PaginationLimit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListExternalVolumesResponse"];
+                };
+            };
+            401: components["responses"]["UnauthorizedError"];
+            403: components["responses"]["ForbiddenError"];
+            413: components["responses"]["ResponseTooLargeError"];
+            422: components["responses"]["UnprocessableEntityError"];
+            429: components["responses"]["TooManyRequestsError"];
+            /** @description Error */
+            default: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    createExternalVolume: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateExternalVolumeRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalVolume"];
+                };
+            };
+            400: components["responses"]["BadRequestError"];
+            401: components["responses"]["UnauthorizedError"];
+            403: components["responses"]["ForbiddenError"];
+            413: components["responses"]["RequestTooLargeError"];
+            422: components["responses"]["UnprocessableEntityError"];
+            429: components["responses"]["TooManyRequestsError"];
+            /** @description Error */
+            default: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getExternalVolume: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description External volume identifier
+                 * @example ext_abc
+                 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalVolume"];
+                };
+            };
+            401: components["responses"]["UnauthorizedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            429: components["responses"]["TooManyRequestsError"];
+            /** @description Error */
+            default: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    deleteExternalVolume: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description External volume identifier
+                 * @example ext_abc
+                 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. Response has no body. */
+            204: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["UnauthorizedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            /** @description The volume is still mounted by a pod or serverless endpoint. */
+            409: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            429: components["responses"]["TooManyRequestsError"];
+            /** @description Error */
+            default: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    updateExternalVolume: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description External volume identifier
+                 * @example ext_abc
+                 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateExternalVolumeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalVolume"];
+                };
+            };
+            400: components["responses"]["BadRequestError"];
+            401: components["responses"]["UnauthorizedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            413: components["responses"]["RequestTooLargeError"];
+            422: components["responses"]["UnprocessableEntityError"];
+            429: components["responses"]["TooManyRequestsError"];
+            /** @description Error */
+            default: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    updateExternalVolumeAuthentication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description External volume identifier
+                 * @example ext_abc
+                 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateExternalVolumeAuthenticationRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalVolume"];
+                };
+            };
+            400: components["responses"]["BadRequestError"];
+            401: components["responses"]["UnauthorizedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            413: components["responses"]["RequestTooLargeError"];
+            422: components["responses"]["UnprocessableEntityError"];
+            429: components["responses"]["TooManyRequestsError"];
+            /** @description Error */
+            default: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     listRegistries: {
         parameters: {
             query?: never;
@@ -13645,6 +14302,11 @@ export interface operations {
                  * @example pod_abc123
                  */
                 podId?: string;
+                /**
+                 * @description Filter to spend on one GPU type, as returned by GET /v2/catalog/gpus. CPU pods and CPU serverless workers have no GPU type, so their spend is left out when this is set.
+                 * @example NVIDIA GeForce RTX 4090
+                 */
+                gpuTypeId?: components["parameters"]["BillingGpuTypeId"];
             };
             header?: never;
             path?: never;
@@ -13704,6 +14366,11 @@ export interface operations {
                  * @example jpnw0v75y3qoql
                  */
                 serverlessId?: string;
+                /**
+                 * @description Filter to spend on one GPU type, as returned by GET /v2/catalog/gpus. CPU pods and CPU serverless workers have no GPU type, so their spend is left out when this is set.
+                 * @example NVIDIA GeForce RTX 4090
+                 */
+                gpuTypeId?: components["parameters"]["BillingGpuTypeId"];
             };
             header?: never;
             path?: never;
