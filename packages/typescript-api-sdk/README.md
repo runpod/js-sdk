@@ -119,6 +119,12 @@ reject the promise. A **30-second deadline** covers retries and response-body
 consumption; configure `timeoutMs` or set it to `false` for long-lived streams.
 The SDK does not load `.env` automatically. Keep API keys in server-side code.
 
+## Waiting for readiness
+
+A create, start or update returns before the pod or endpoint is usable.
+`waitForPod(client, podId)` and `waitForEndpoint(client, endpointId, minWorkers)`
+poll until it is; see [Waiting for a pod or endpoint](docs/client.md#waiting-for-a-pod-or-endpoint).
+
 ## One API key per client
 
 Each call to `createRunpodClient` creates an independent client. Pass `apiKey`

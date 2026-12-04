@@ -68,3 +68,9 @@ export type { paths, components } from "./generated/schema.js";
 export { createDeadlineFetch } from "./deadline.js";
 export { getRateLimitInfo, type RateLimitInfo, type RateLimitWindow } from "./rate-limit.js";
 export { iterateLogEvents, type LogEntry, type LogEvent, type LogStreamOptions } from "./logs.js";
+
+export {
+  waitForPod, waitForEndpoint, WaitError,
+  DEFAULT_WAIT_TIMEOUT_MS, DEFAULT_WAIT_INTERVAL_MS,
+  type WaitOptions, type WaitForPodOptions, type WaitState, type WaitErrorKind,
+} from "./wait.js";

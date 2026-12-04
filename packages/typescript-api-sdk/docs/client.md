@@ -68,6 +68,61 @@ For a long-lived log stream, choose a suitable deadline or disable the SDK timer
 and supply your own abort signal. Always consume or cancel returned streams so
 resources are released.
 
+## Waiting for a pod or endpoint
+
+A create, start or update returns as soon as the API accepts it: a pod reports
+`RUNNING` before its image is pulled, and an endpoint has no worker up yet.
+`waitForPod` and `waitForEndpoint` poll until the resource is usable.
+
+```ts
+import { createRunpodClient, waitForEndpoint, waitForPod, WaitError } from "@runpod/typescript-api-sdk";
+
+const client = createRunpodClient();
+
+// After creating a pod: RUNNING and its container up.
+await waitForPod(client, podId, { timeoutMs: 300_000 });
+
+// After starting or restarting a pod: ignore the previous container's runtime.
+const before = Date.now();
+await client.POST("/v2/pods/{id}/action", {
+  params: { path: { id: podId } },
+  body: { action: "start" },
+});
+await waitForPod(client, podId, { startedAfter: before });
+
+// After creating or updating an endpoint: at least 1 worker up on the current configuration.
+await waitForEndpoint(client, endpointId, 1, {
+  signal: AbortSignal.timeout(600_000),
+  onProgress: state => console.log(state.detail),
+});
+```
+
+Options: `timeoutMs` (default 10 minutes), `intervalMs` (default 5 seconds),
+`signal` and `onProgress` (called after every poll). `startedAfter` is for pods
+only.
+
+A pod is ready once its status is `RUNNING` and the API reports its container
+runtime. An endpoint is ready once `minWorkers` workers are `RUNNING` or `IDLE`,
+not stale and report an uptime above zero; with `minWorkers` 0 it is ready as
+soon as the worker list answers. "Up" means the container runs, not that the
+handler inside it serves requests.
+
+Failures reject with a `WaitError` (`resource`, `id`, `last`, and `status` for
+`api`). Check `kind`:
+
+| `kind` | Meaning |
+| --- | --- |
+| `timeout` | The budget ran out. The resource still exists. |
+| `interrupted` | Your `signal` aborted; `cause` is its reason. |
+| `not_found` | The resource kept answering 404: for 10 seconds once it was seen, 60 seconds if never. At least 2 reads, whatever `intervalMs` is. |
+| `terminal` | The pod is `EXITED`, `TERMINATED` or in `ERROR`. |
+| `api` | The API answered a 4xx other than 404, 408 or 429, which a retry would not change. |
+
+404 (until the grace above runs out), 408, 429, 5xx and network errors are retried.
+A deadline on your own `signal` (`AbortSignal.timeout`) is reported as `timeout`; any other abort is `interrupted`.
+`timeoutMs` and `intervalMs` must be positive and at most 2147483647.
+The client's own retry layer and per-request deadline apply to each poll.
+
 ## Logs and runnable examples
 
 After `pnpm build`, these examples make read-only requests:
