@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WaitError, createRunpodClient, waitForEndpoint, waitForPod } from "../src/index.js";
 
-type Reply = { status?: number; body?: unknown } | Error;
+type Reply = { status?: number; body?: unknown; html?: string } | Error;
 
 /** Client whose fetch answers from a script; the last reply repeats. */
 function scripted(replies: Reply[]) {
@@ -11,9 +11,12 @@ function scripted(replies: Reply[]) {
     const reply = replies[Math.min(calls++, replies.length - 1)]!;
     if (reply instanceof Error) throw reply;
     if (request.signal.aborted) throw request.signal.reason;
+    if (reply.html !== undefined) {
+      return new Response(reply.html, { status: reply.status ?? 200, headers: { "Content-Type": "text/html" } });
+    }
     return new Response(JSON.stringify(reply.body ?? {}), {
       status: reply.status ?? 200,
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": reply.status && reply.status >= 400 ? "application/problem+json" : "application/json" },
     });
   };
   const client = createRunpodClient({ apiKey: "test", fetch: fetchImpl, retry: false, timeoutMs: false });
@@ -93,12 +96,31 @@ describe("waitForPod", () => {
   });
 
   it.each([400, 401, 403, 405, 409, 410, 422])("ends at once on %i with the status", async status => {
-    const { client, calls } = scripted([{ status, body: { message: "nope" } }]);
+    const problem = { title: "Forbidden Thing", status, detail: "token lacks pods:read", errors: ["field x is wrong"] };
+    const { client, calls } = scripted([{ status, body: problem }]);
     const error = await failure(waitForPod(client, "p1", opts), 0);
     expect(error.kind).toBe("api");
     expect(error.status).toBe(status);
-    expect(error.message).toContain("nope");
+    expect(error.message).toContain(`API answered ${status} Forbidden Thing`);
+    // detail and errors can echo request content: they stay out of the message
+    expect(error.message).not.toContain("token lacks pods:read");
+    expect(error.message).not.toContain("field x is wrong");
+    expect(error.cause).toEqual(problem);
     expect(calls()).toBe(1);
+  });
+
+  it("an HTML or empty error body gives the bare status and no cause", async () => {
+    const html = scripted([{ status: 400, html: "<h1>400 Bad Request</h1>" }]);
+    const htmlError = await failure(waitForPod(html.client, "p1", opts), 0);
+    expect(htmlError.kind).toBe("api");
+    expect(htmlError.message).toContain("API answered 400");
+    expect(htmlError.message).not.toContain("<h1>");
+    expect(htmlError.cause).toBeUndefined();
+
+    const empty = scripted([{ status: 422, html: "" }]);
+    const emptyError = await failure(waitForEndpoint(empty.client, "e1", 1, opts), 0);
+    expect(emptyError.status).toBe(422);
+    expect(emptyError.cause).toBeUndefined();
   });
 
   it.each([408, 429, 500, 503])("retries %i", async status => {

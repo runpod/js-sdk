@@ -33,11 +33,11 @@ export interface WaitState {
 }
 
 export interface WaitOptions {
-  /** Wait budget in ms. Default 10 minutes. */
+  /** Wait budget in ms. Default 10 minutes. Must be positive and at most 2147483647 (RangeError otherwise). */
   timeoutMs?: number;
-  /** Delay between polls in ms. Default 5 seconds. */
+  /** Delay between polls in ms. Default 5 seconds. Must be positive and at most 2147483647 (RangeError otherwise). */
   intervalMs?: number;
-  /** Cancels the wait; the error kind is "interrupted". */
+  /** Cancels the wait. Aborting ends it as "interrupted"; a deadline (a TimeoutError reason, as AbortSignal.timeout gives) ends it as "timeout". */
   signal?: AbortSignal;
   /** Called after every poll, including the last one. */
   onProgress?: (state: WaitState) => void;
@@ -54,14 +54,21 @@ export interface WaitForPodOptions extends WaitOptions {
 }
 
 /**
- * - `timeout`: the budget (or nothing else) ran out; the resource still exists.
- * - `interrupted`: the caller's signal aborted; the resource still exists.
+ * - `timeout`: the budget, or a deadline on the caller's signal, ran out; the resource still exists.
+ * - `interrupted`: the caller's signal aborted for any reason other than a deadline; the resource still exists.
  * - `not_found`: the resource stopped being readable (deleted, or not visible to this key).
  * - `terminal`: the pod can never become ready (EXITED, TERMINATED or ERROR).
- * - `api`: the API rejected the request (400, 401 or 403); see `status`.
+ * - `api`: the API answered a 4xx other than 404, 408 or 429, which a retry would not change; see `status`.
  */
 export type WaitErrorKind = "timeout" | "interrupted" | "not_found" | "terminal" | "api";
 
+/**
+ * Thrown when a wait does not end ready. For `kind` "api", `status` is the HTTP
+ * status and `cause` holds the problem details the API returned (`detail`,
+ * `errors`, `code`) when it sent a JSON body. The message carries only the
+ * status and title, since `detail` and `errors` can echo request content into
+ * logs. For "timeout" and "interrupted", `cause` is the abort reason.
+ */
 export class WaitError extends Error {
   override readonly name = "WaitError";
   /** HTTP status when `kind` is "api". */
@@ -90,6 +97,7 @@ class Fatal extends Error {
     readonly kind: WaitErrorKind,
     readonly detail: string,
     readonly status?: number,
+    readonly cause?: unknown,
   ) {
     super(detail);
   }
@@ -187,7 +195,7 @@ async function until(
         if (error instanceof Fatal) {
           state = { ready: false, detail: error.detail, elapsedMs: elapsed() };
           report(state);
-          throw new WaitError(resource, id, error.kind, state, { status: error.status, message: error.kind === "api" ? error.detail : undefined });
+          throw new WaitError(resource, id, error.kind, state, { status: error.status, cause: error.cause, message: error.kind === "api" ? error.detail : undefined });
         }
         if (signal.aborted) {
           // The read was cut off: it says nothing new, so keep the last known
@@ -220,9 +228,20 @@ function isFatalStatus(status: number): boolean {
   return status >= 400 && status < 500 && status !== 404 && status !== 408 && status !== 429;
 }
 
+/**
+ * The API answers problem details (title, status, detail, errors). Only the
+ * title goes into the message: detail and errors can echo request content, so
+ * they stay on `cause`. An HTML page from a proxy, or an empty body, has no
+ * title and gives the bare status.
+ */
 function apiDetail(status: number, error: unknown): string {
-  const message = (error as { message?: unknown } | undefined)?.message;
-  return typeof message === "string" && message ? `API answered ${status}: ${message}` : `API answered ${status}`;
+  const title = (error as { title?: unknown } | null | undefined)?.title;
+  return typeof title === "string" && title ? `API answered ${status} ${title}` : `API answered ${status}`;
+}
+
+/** The parsed problem details, when the API sent a JSON body. */
+function problemCause(error: unknown): unknown {
+  return typeof error === "object" && error !== null ? error : undefined;
 }
 
 /**
@@ -236,6 +255,7 @@ function apiDetail(status: number, error: unknown): string {
  * EXITED, TERMINATED and ERROR end it with "terminal".
  *
  * @throws WaitError when the pod does not become ready.
+ * @throws RangeError for an invalid `startedAfter`, `timeoutMs` or `intervalMs`.
  */
 export async function waitForPod(
   client: RunpodClient,
@@ -260,7 +280,7 @@ export async function waitForPod(
     if (response.status === 404) return presence.miss();
     presence.reset();
     if (!response.ok) {
-      if (isFatalStatus(response.status)) throw new Fatal("api", apiDetail(response.status, error), response.status);
+      if (isFatalStatus(response.status)) throw new Fatal("api", apiDetail(response.status, error), response.status, problemCause(error));
       return { ready: false, detail: `API answered ${response.status}` };
     }
     if (!data) return { ready: false, detail: "pod read returned no pod" };
@@ -311,6 +331,7 @@ function podState(pod: Pod, startedAfter: number | undefined): Poll {
  * Failure handling is the same as {@link waitForPod}, minus "terminal".
  *
  * @throws WaitError when the endpoint does not get enough workers up.
+ * @throws RangeError for a non-finite `minWorkers`, or an invalid `timeoutMs` or `intervalMs`.
  */
 export async function waitForEndpoint(
   client: RunpodClient,
@@ -333,7 +354,7 @@ export async function waitForEndpoint(
     if (response.status === 404) return presence.miss();
     presence.reset();
     if (!response.ok) {
-      if (isFatalStatus(response.status)) throw new Fatal("api", apiDetail(response.status, error), response.status);
+      if (isFatalStatus(response.status)) throw new Fatal("api", apiDetail(response.status, error), response.status, problemCause(error));
       return { ready: false, detail: `API answered ${response.status}` };
     }
     if (!data) return { ready: false, detail: "worker list returned no body" };
