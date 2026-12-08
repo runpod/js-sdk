@@ -472,6 +472,39 @@ DESCRIPTION_EDITS: list[tuple[tuple[str, ...], str, str]] = [
         "Request-routing semantics for a modern serverless endpoint.",
         "Request-routing semantics for a serverless endpoint.",
     ),
+    # 2026-12-08 (POD-840): nothing said a `mounts` change on updatePod restarts the container and wipes the ephemeral disk.
+    (
+        ("components", "schemas", "BaseContainerConfig", "properties", "disk", "description"),
+        "Container disk in GB (ephemeral, wiped on restart)",
+        "Container disk in GB (ephemeral, wiped on restart — including the"
+        " restart that a `mounts` change on `updatePod` triggers; see"
+        " `UpdatePodMounts`)",
+    ),
+    (
+        ("paths", "/v2/pods/{id}", "patch", "description"),
+        "Volumes can be mounted, moved, or unmounted after creation through\n"
+        "`mounts`, one entry per volume; see `UpdatePodMounts` for the rules.",
+        "Volumes can be mounted, moved, or unmounted after creation through\n"
+        "`mounts`, one entry per volume; see `UpdatePodMounts` for the\n"
+        "rules — any `mounts` change restarts the pod's container\n"
+        "immediately and wipes its ephemeral container disk (`disk`), with\n"
+        "no confirmation step and no way to recover what was on it.",
+    ),
+    (
+        ("components", "schemas", "UpdatePodMounts", "description"),
+        "volume, and a volume disk cannot share a pod with network or global\n"
+        "volumes. A volume disk can be added to a pod that has no volumes\n"
+        "mounted (or unmounts them all in the same request), and it can only\n"
+        "grow. Removing a volume disk is not supported yet.",
+        "volume, and a volume disk cannot share a pod with network or global\n"
+        "volumes. A volume disk can be added to a pod that has no volumes\n"
+        "mounted (or unmounts them all in the same request), and it can only\n"
+        "grow. Removing a volume disk is not supported yet — and any change\n"
+        "here restarts the pod's container immediately, which wipes its\n"
+        "ephemeral container disk (`disk` on `UpdatePodRequest`); copy\n"
+        "anything on the container disk to a volume or elsewhere first,\n"
+        "since there is no confirmation step and the wipe cannot be undone.",
+    ),
 ]
 
 

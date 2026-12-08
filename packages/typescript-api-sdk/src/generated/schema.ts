@@ -663,7 +663,10 @@ export interface paths {
          *     on the pod's next start/restart, as noted on the individual fields.
          *
          *     Volumes can be mounted, moved, or unmounted after creation through
-         *     `mounts`, one entry per volume; see `UpdatePodMounts` for the rules.
+         *     `mounts`, one entry per volume; see `UpdatePodMounts` for the
+         *     rules — any `mounts` change restarts the pod's container
+         *     immediately and wipes its ephemeral container disk (`disk`), with
+         *     no confirmation step and no way to recover what was on it.
          *
          *     Pods that belong to a Cluster cannot be updated here — manage them
          *     through `/v2/clusters/{id}`.
@@ -3020,7 +3023,7 @@ export interface components {
              */
             entrypoint?: string[];
             /**
-             * @description Container disk in GB (ephemeral, wiped on restart). On CPU, bounded
+             * @description Container disk in GB (ephemeral, wiped on restart — including the restart that a `mounts` change on `updatePod` triggers; see `UpdatePodMounts`). On CPU, bounded
              *     by the selected vCPU count times `maxContainerDiskGbPerVcpu` from
              *     `GET /v2/catalog/cpus`; a larger value is a 400.
              * @example 50
@@ -3214,7 +3217,11 @@ export interface components {
          *     volume, and a volume disk cannot share a pod with network or global
          *     volumes. A volume disk can be added to a pod that has no volumes
          *     mounted (or unmounts them all in the same request), and it can only
-         *     grow. Removing a volume disk is not supported yet.
+         *     grow. Removing a volume disk is not supported yet — and any change
+         *     here restarts the pod's container immediately, which wipes its
+         *     ephemeral container disk (`disk` on `UpdatePodRequest`); copy
+         *     anything on the container disk to a volume or elsewhere first,
+         *     since there is no confirmation step and the wipe cannot be undone.
          */
         UpdatePodMounts: {
             persistent?: components["schemas"]["PersistentMountPatch"];
@@ -4628,7 +4635,7 @@ export interface components {
              */
             args: string;
             /**
-             * @description Container disk in GB (ephemeral, wiped on restart). On CPU, bounded
+             * @description Container disk in GB (ephemeral, wiped on restart — including the restart that a `mounts` change on `updatePod` triggers; see `UpdatePodMounts`). On CPU, bounded
              *     by the selected vCPU count times `maxContainerDiskGbPerVcpu` from
              *     `GET /v2/catalog/cpus`; a larger value is a 400.
              * @example 50
@@ -5277,7 +5284,7 @@ export interface components {
              */
             args: string;
             /**
-             * @description Container disk in GB (ephemeral, wiped on restart). On CPU, bounded
+             * @description Container disk in GB (ephemeral, wiped on restart — including the restart that a `mounts` change on `updatePod` triggers; see `UpdatePodMounts`). On CPU, bounded
              *     by the selected vCPU count times `maxContainerDiskGbPerVcpu` from
              *     `GET /v2/catalog/cpus`; a larger value is a 400.
              * @example 50
