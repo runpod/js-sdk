@@ -25,7 +25,7 @@ SPEC = REPO / "spec" / "openapi.yaml"
 
 sys.path.insert(0, str(SCRIPTS))
 
-from fix_spec import SpecLoader, dump_spec, use_placeholder_aws_account_ids  # noqa: E402  (path set above)
+from fix_spec import SpecLoader, dump_spec, normalize_public_descriptions, use_placeholder_aws_account_ids  # noqa: E402  (path set above)
 
 # Every scalar YAML 1.1 reads as a boolean, plus one control value.
 YAML_11_BOOLEANS = ["OFF", "ON", "YES", "NO", "y", "n", "Off", "True", "FLASHBOOT"]
@@ -89,6 +89,17 @@ class VendoredSpec(unittest.TestCase):
     def setUp(self):
         self.text = SPEC.read_text(encoding="utf-8")
         self.spec = yaml.load(self.text, Loader=SpecLoader)
+
+    def test_pod_description_edits_follow_request_fields(self):
+        for name in ("CreatePodRequest", "UpdatePodRequest"):
+            branches = self.spec["components"]["schemas"][name]["allOf"]
+            fields = next(branch for branch in branches if "globalNetworking" in branch.get("properties", {}))
+            branches.remove(fields)
+            branches.insert(0, fields)
+            prop = fields["properties"]["globalNetworking"]
+            prop["description"] = "global-networking-enabled data center (both enforced upstream)."
+        self.assertEqual(normalize_public_descriptions(self.spec), 2)
+        self.assertEqual(normalize_public_descriptions(self.spec), 0)
 
     def test_patch_layer_run_is_a_no_op(self):
         """The tracked spec is patch-layer output, so a re-run must not touch it."""

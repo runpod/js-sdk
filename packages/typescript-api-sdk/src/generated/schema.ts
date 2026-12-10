@@ -773,11 +773,18 @@ export interface paths {
          *     pipes, redirects or globbing pass `["sh", "-c", "..."]`.
          *
          *     A command that exits non-zero is a result, not an error: the call
-         *     answers `200` with `exitCode` set. A command still running after
-         *     `timeoutSeconds` (1-25, default 20) answers `200` with
-         *     `timedOut: true` and a null `exitCode`. `timedOut` means the call
-         *     stopped waiting, not that the command was stopped: it may keep
-         *     running in the container.
+         *     answers `200` with `exitCode` set. A command still running at
+         *     `timeoutSeconds` (1-25, default 20) is stopped, and the call answers
+         *     `200` with `timedOut: true` and the output read so far; `exitCode` is
+         *     null unless the command had already exited. Only the command's own
+         *     process is stopped: processes it started keep running, and on a pod
+         *     whose runtime isolates it from the host, such as gVisor or Kata
+         *     Containers, so does the command. The host can also fail to stop it,
+         *     and the call does not say so. Never count on a command outliving its
+         *     call, and before repeating one that is not safe to run twice, check
+         *     that it is no longer running. Start long work detached, with `nohup`
+         *     or `tmux` and its output sent to a file, and read the file in a later
+         *     call.
          *
          *     `stdout` and `stderr` are each capped at 1 MiB. Output past the cap is
          *     cut and `truncated` is `true`.
@@ -4610,6 +4617,58 @@ export interface components {
         ListSecretsResponse: {
             secrets: components["schemas"]["Secret"][];
         };
+        /**
+         * @description What happens when the container's main process exits.
+         *     - `ALWAYS`     — restart after any exit, up to `restarts.max` times (default).
+         *     - `ON_FAILURE` — restart only after a non-zero exit, up to `restarts.max` times.
+         *     - `NEVER`      — never restart. When the container exits and won't be restarted, the pod is stopped, or
+         *     terminated if `restarts.terminateOnExit` is true.
+         *
+         *     On most templates PID 1 is a start script, so your own script finishing
+         *     doesn't exit the container, and exec'd commands never do.
+         * @enum {string}
+         */
+        PodRestartPolicy: "ALWAYS" | "ON_FAILURE" | "NEVER";
+        PodRestarts: {
+            policy: components["schemas"]["PodRestartPolicy"];
+            /**
+             * @description Maximum number of times the pod is allowed to restart before being stopped (or terminated if `terminateOnExit` is `true`).
+             * @example 3
+             */
+            max: number | null;
+            /**
+             * @description Terminate the pod instead of stopping it when the container exits and won't be restarted. Terminating deletes the pod, its container disk and its volume disk.
+             * @example true
+             */
+            terminateOnExit: boolean;
+            /**
+             * @description Restarts the host has made under the restart policy since the container was last (re)started.
+             * @example 0
+             */
+            readonly count: number;
+            /**
+             * @description Exit code of the container's most recent exit. Kept across stop and start. Null if the container has never exited.
+             * @example 0
+             */
+            readonly lastExitCode: number | null;
+        };
+        PodRestartsInput: {
+            /** @default ALWAYS */
+            policy?: components["schemas"]["PodRestartPolicy"];
+            /** @description Not allowed with `policy: NEVER`. Omit for no cap. */
+            max?: number;
+            /** @default false */
+            terminateOnExit?: boolean;
+        };
+        /** @description A missing field is left unchanged. `null` resets a field to its default. */
+        PodRestartsPatch: {
+            /** @description `null` resets to `ALWAYS`. `NEVER` also removes the cap. */
+            policy?: components["schemas"]["PodRestartPolicy"] | null;
+            /** @description `null` removes the cap. Not allowed when the resulting policy is `NEVER`. On its own, it applies to the pod's current policy. */
+            max?: number | null;
+            /** @description `null` resets to `false`. */
+            terminateOnExit?: boolean | null;
+        };
         Pod: {
             /**
              * @description Docker image reference
@@ -4722,8 +4781,15 @@ export interface components {
              * @example 2026-03-13T20:00:00Z
              */
             startedAt: string | null;
+            /**
+             * Format: date-time
+             * @description When the pod will be stopped automatically. Null when no stop is scheduled. Every stop clears it.
+             * @example 2026-11-16T21:00:00Z
+             */
+            stopAt: string | null;
+            restarts: components["schemas"]["PodRestarts"];
         });
-        CreatePodRequest: components["schemas"]["ContainerConfig"] & unknown & {
+        CreatePodRequest: components["schemas"]["ContainerConfig"] & unknown & unknown & {
             /** @example my-training-pod */
             name: string;
             /**
@@ -4800,6 +4866,13 @@ export interface components {
              */
             templateId?: string;
             queue?: components["schemas"]["PodQueueOptions"];
+            /**
+             * Format: date-time
+             * @description RFC 3339 timestamp with a timezone offset, in the future. The pod will be automatically stopped at this time if set.
+             * @example 2026-11-16T21:00:00Z
+             */
+            stopAt?: string;
+            restarts?: components["schemas"]["PodRestartsInput"];
         };
         UpdatePodRequest: components["schemas"]["ContainerConfig"] & {
             /** @description Enable (true) or disable (false) global networking. Takes effect on the next pod start/restart, not live. Requires an NVIDIA GPU and a global-networking-enabled data center. See `GET /v2/catalog/datacenters` (`globalNetwork`) for eligible data centers. */
@@ -4821,9 +4894,21 @@ export interface components {
              * @example 30zmvf89kd
              */
             templateId?: string;
+            /**
+             * Format: date-time
+             * @description Set, change or clear (`null`) the time the pod is stopped automatically. RFC 3339 with a timezone offset, in the future. Rejected on a stopped pod. `stopAt` and `restarts` never restart the pod. They are applied before the other fields; if the other fields then fail, the error says so and the lifecycle change stays.
+             */
+            stopAt?: string | null;
+            /** @description Fields inside are merged into the pod's current values. `null` resets `policy`, `max` and `terminateOnExit` to their defaults. */
+            restarts?: components["schemas"]["PodRestartsPatch"] | null;
         };
         PodActionRequest: {
             action: components["schemas"]["PodAction"];
+            /**
+             * Format: date-time
+             * @description When to stop the started pod automatically, in the future. Valid only with `"action": "start"`; a `start` without it starts the pod with no automatic stop. `restart` keeps the pod's current `stopAt`, and answers `409` if that is less than a minute away. If another request started the pod first, the answer is `409` and `stopAt` is not set; set it with `PATCH /v2/pods/{id}`.
+             */
+            stopAt?: string;
         };
         PodExecRequest: {
             /**
@@ -4885,8 +4970,12 @@ export interface components {
              */
             exitCode: number | null;
             /**
-             * @description The call stopped waiting at `timeoutSeconds`. It does not mean the
-             *     command was stopped: it may still be running inside the container.
+             * @description The call stopped waiting at `timeoutSeconds` and returned the
+             *     output read so far. A command still running then is stopped, but
+             *     only the command's own process: processes it started keep running,
+             *     and on a pod whose runtime isolates it from the host, such as
+             *     gVisor or Kata Containers, so does the command. The host can also
+             *     fail to stop it, and the result does not say so.
              */
             timedOut: boolean;
             /** @description `stdout` or `stderr` reached the 1 MiB cap and was cut. */
@@ -9759,8 +9848,12 @@ export interface operations {
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
             /**
-             * @description The pod is not running, or its container has not started yet. A
-             *     container that is starting answers with `Retry-After`.
+             * @description A stopped pod (`EXITED`, `ERROR` or `TERMINATED`) is refused before
+             *     the command is sent, with "Pod is not running". A pod meant to be
+             *     running whose container is not live answers "Pod container is not
+             *     running", or, while the container is still starting, "Pod
+             *     container is starting, retry shortly". Only that last answer sends
+             *     `Retry-After`.
              */
             409: {
                 headers: {

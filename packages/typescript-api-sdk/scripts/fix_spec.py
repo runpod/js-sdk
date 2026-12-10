@@ -429,7 +429,7 @@ DESCRIPTION_EDITS: list[tuple[tuple[str, ...], str, str]] = [
         "Templates support a single\npersistent mount; any `network` property is rejected with 422.",
     ),
     (
-        ("components", "schemas", "CreatePodRequest", "allOf", 2, "description"),
+        ("components", "schemas", "CreatePodRequest", "allOf", "description"),
         "Exactly one of `gpu` or `cpu`\nmust be set — enforced at the handler layer. For CPU pods, memory\n"
         "is derived by the API from the selected flavor's RAM multiplier;\n"
         "clients provide only CPU flavor and vCPU count.",
@@ -439,7 +439,7 @@ DESCRIPTION_EDITS: list[tuple[tuple[str, ...], str, str]] = [
     ),
     (
         (
-            "components", "schemas", "CreatePodRequest", "allOf", 2,
+            "components", "schemas", "CreatePodRequest", "allOf",
             "properties", "globalNetworking", "description",
         ),
         "global-networking-enabled data center (both enforced upstream).",
@@ -447,7 +447,7 @@ DESCRIPTION_EDITS: list[tuple[tuple[str, ...], str, str]] = [
     ),
     (
         (
-            "components", "schemas", "UpdatePodRequest", "allOf", 1,
+            "components", "schemas", "UpdatePodRequest", "allOf",
             "properties", "globalNetworking", "description",
         ),
         "global-networking-enabled data center (both enforced upstream).",
@@ -485,14 +485,20 @@ def normalize_public_descriptions(spec: dict) -> int:
     for path, old, new in DESCRIPTION_EDITS:
         parent = spec
         for key in path[:-1]:
-            if isinstance(parent, list):
-                parent = parent[key]
-            elif isinstance(parent, dict) and key in parent:
-                parent = parent[key]
-            else:
-                raise PatchError(f"{path}: no such node — retire or repoint this edit")
+            parent = resolve(parent, (key,))
+            if key == "allOf":
+                # Conditional branches can appear before the Pod request fields.
+                matches = [
+                    branch for branch in parent
+                    if isinstance(branch, dict) and "globalNetworking" in branch.get("properties", {})
+                ]
+                if len(matches) != 1:
+                    raise PatchError(f"{path}: expected one allOf branch with globalNetworking")
+                parent = matches[0]
         leaf = path[-1]
-        current = parent[leaf]
+        current = parent.get(leaf)
+        if not isinstance(current, str):
+            raise PatchError(f"{path}: expected a description — retire or repoint this edit")
         if old not in current:
             if new in current:
                 continue
