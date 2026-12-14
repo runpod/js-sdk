@@ -485,9 +485,12 @@ def normalize_public_descriptions(spec: dict) -> int:
     for path, old, new in DESCRIPTION_EDITS:
         parent = spec
         for key in path[:-1]:
-            parent = resolve(parent, (key,))
+            if not isinstance(parent, dict) or key not in parent:
+                raise PatchError(f"{'/'.join(path)}: no such node at {key} — retire or repoint this edit")
+            parent = parent[key]
             if key == "allOf":
-                # Conditional branches can appear before the Pod request fields.
+                # All current allOf edits target the Pod request fields branch.
+                # globalNetworking identifies it even for the branch-level description.
                 matches = [
                     branch for branch in parent
                     if isinstance(branch, dict) and "globalNetworking" in branch.get("properties", {})
@@ -496,7 +499,7 @@ def normalize_public_descriptions(spec: dict) -> int:
                     raise PatchError(f"{path}: expected one allOf branch with globalNetworking")
                 parent = matches[0]
         leaf = path[-1]
-        current = parent.get(leaf)
+        current = parent.get(leaf) if isinstance(parent, dict) else None
         if not isinstance(current, str):
             raise PatchError(f"{path}: expected a description — retire or repoint this edit")
         if old not in current:

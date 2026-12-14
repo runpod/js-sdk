@@ -25,7 +25,7 @@ SPEC = REPO / "spec" / "openapi.yaml"
 
 sys.path.insert(0, str(SCRIPTS))
 
-from fix_spec import SpecLoader, dump_spec, normalize_public_descriptions, use_placeholder_aws_account_ids  # noqa: E402  (path set above)
+from fix_spec import PatchError, SpecLoader, dump_spec, normalize_public_descriptions, use_placeholder_aws_account_ids  # noqa: E402  (path set above)
 
 # Every scalar YAML 1.1 reads as a boolean, plus one control value.
 YAML_11_BOOLEANS = ["OFF", "ON", "YES", "NO", "y", "n", "Off", "True", "FLASHBOOT"]
@@ -100,6 +100,26 @@ class VendoredSpec(unittest.TestCase):
             prop["description"] = "global-networking-enabled data center (both enforced upstream)."
         self.assertEqual(normalize_public_descriptions(self.spec), 2)
         self.assertEqual(normalize_public_descriptions(self.spec), 0)
+
+    def test_pod_description_requires_exactly_one_fields_branch(self):
+        branches = self.spec["components"]["schemas"]["CreatePodRequest"]["allOf"]
+        fields = next(branch for branch in branches if "globalNetworking" in branch.get("properties", {}))
+        other_branches = [branch for branch in branches if branch is not fields]
+        for count in (0, 2):
+            with self.subTest(matching_branches=count):
+                branches[:] = other_branches + [fields.copy() for _ in range(count)]
+                with self.assertRaisesRegex(PatchError, "expected one allOf branch with globalNetworking"):
+                    normalize_public_descriptions(self.spec)
+
+    def test_description_must_be_text(self):
+        self.spec["components"]["schemas"]["Mounts"]["description"] = 42
+        with self.assertRaisesRegex(PatchError, "Mounts.*description.*expected a description"):
+            normalize_public_descriptions(self.spec)
+
+    def test_missing_intermediate_node_reports_full_description_path(self):
+        del self.spec["components"]["schemas"]["Mounts"]
+        with self.assertRaisesRegex(PatchError, "components/schemas/Mounts/description: no such node at Mounts"):
+            normalize_public_descriptions(self.spec)
 
     def test_patch_layer_run_is_a_no_op(self):
         """The tracked spec is patch-layer output, so a re-run must not touch it."""
