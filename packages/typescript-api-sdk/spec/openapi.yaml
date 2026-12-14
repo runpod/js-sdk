@@ -305,6 +305,28 @@ components:
       schema:
         $ref: '#/components/schemas/RateLimitPolicyHeader'
   parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Makes the create safe to retry after a lost response. Repeating the
+        request with the same key and the same body within 24 hours returns
+        what the first request created instead of creating another: the same
+        `201`, with the resource in its current state. The same key with a
+        different body is a `409`. If what the first request created has been
+        deleted since, the retry is a `409` too: use a new key. A create that
+        fails before anything is created does not use the key, so a retry with
+        it creates again. After 24 hours the key expires and the same request
+        creates anew. Keys are unique per caller, separately for pods and for
+        endpoints, and are compared without regard to case: a key that differs
+        from an earlier one only in case is a `409`. Leading and trailing
+        whitespace is not part of the key (HTTP strips it from header values).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+      example: create-7f3c9a
     BillingStartTime:
       name: startTime
       in: query
@@ -2709,7 +2731,8 @@ components:
         - $ref: '#/components/schemas/ContainerConfig'
         - if:
             not:
-              required: [templateId]
+              anyOf:
+                - required: [templateId]
           then:
             required: [image]
         - type: object
@@ -4645,6 +4668,10 @@ components:
             $ref: '#/components/schemas/GlobalVolume'
         pagination:
           $ref: '#/components/schemas/Pagination'
+    GlobalVolumeConflictResponse:
+      description: Problem body for a `409` from a global volume route.
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
     ExternalVolume:
       type: object
       required:
@@ -6058,6 +6085,8 @@ components:
         - name
         - region
         - networkVolumeTypes
+        - networkVolumePrice
+        - podDiskPrice
         - compliance
         - globalNetwork
       properties:
@@ -6079,6 +6108,10 @@ components:
           items:
             $ref: '#/components/schemas/VolumeType'
           description: Network volume tiers this DC supports. Empty = none.
+        networkVolumePrice:
+          $ref: '#/components/schemas/NetworkVolumePrice'
+        podDiskPrice:
+          $ref: '#/components/schemas/PodDiskPrice'
         compliance:
           type: array
           description: Compliance certifications held by this data center
@@ -6101,6 +6134,53 @@ components:
             entirely when the data center offers no CPU flavors.
           items:
             $ref: '#/components/schemas/CatalogResourceAvailability'
+    NetworkVolumePrice:
+      type: object
+      description: |
+        Price of a new network volume in this data center, in USD per GB per
+        month, for each type in `networkVolumeTypes`; a type the data center
+        does not offer has no price. It is the rate the caller's account is
+        billed for a volume created now, account-specific rates included. An
+        account billed under a postpaid contract may be charged that
+        contract's rates instead.
+      properties:
+        standardPerGbMonth:
+          type: number
+          format: double
+          description: '`STANDARD` network volumes.'
+          examples: [0.09]
+        highPerformancePerGbMonth:
+          type: number
+          format: double
+          description: '`HIGH_PERFORMANCE` network volumes.'
+          examples: [0.14]
+    PodDiskPrice:
+      type: object
+      description: |
+        Pod disk prices in USD per GB per month, charged on top of the GPU or
+        CPU price and the same in every data center. Container disk is the
+        pod's `disk`; volume disk is its `mounts.persistent`. A pod on a
+        reserved private pool is not charged for disk.
+      required:
+        - containerDiskPerGbMonth
+        - volumeDiskRunningPerGbMonth
+        - volumeDiskStoppedPerGbMonth
+      properties:
+        containerDiskPerGbMonth:
+          type: number
+          format: double
+          description: Container disk while the pod runs. A stopped pod's container disk is not charged.
+          examples: [0.1]
+        volumeDiskRunningPerGbMonth:
+          type: number
+          format: double
+          description: Volume disk while the pod runs.
+          examples: [0.1]
+        volumeDiskStoppedPerGbMonth:
+          type: number
+          format: double
+          description: Volume disk while the pod is stopped.
+          examples: [0.2]
     DataCenterRegion:
       type: string
       description: Continental region containing the data center.
@@ -9441,6 +9521,9 @@ paths:
         watch the pod's `status`) to observe readiness rather than assuming
         the pod is running when this call returns.
 
+        An `Idempotency-Key` cannot be combined with `queue` (`400`): a create
+        that ends queued does not use the key, so a retry could queue twice.
+
         ## Checking what you can deploy
 
         This endpoint places one specific GPU type. It does not search for
@@ -9501,6 +9584,8 @@ paths:
         candidate returns `400`, read the last `detail` as a problem with the
         request rather than as absent capacity.
       tags: [Pods]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       x-codeSamples:
         - lang: Python
           label: Region-constrained deploy loop
@@ -11214,6 +11299,8 @@ paths:
         one type in the selection — a selection that leaves none is
         rejected.
       tags: [Serverless]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -13345,6 +13432,17 @@ paths:
           $ref: '#/components/responses/UnauthorizedError'
         '403':
           $ref: '#/components/responses/ForbiddenError'
+        '409':
+          headers:
+            RateLimit:
+              $ref: '#/components/headers/RateLimit'
+            RateLimit-Policy:
+              $ref: '#/components/headers/RateLimit-Policy'
+          description: The request conflicts with the current state of the account or of another volume.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GlobalVolumeConflictResponse'
         '413':
           $ref: '#/components/responses/RequestTooLargeError'
         '422':
@@ -13498,7 +13596,9 @@ paths:
         Permanently deletes a global volume and its stored data. Fails with
         `409` while the volume is still mounted: terminate every pod that
         mounts it (stopped pods count) and detach it from every serverless
-        endpoint first. Nothing is detached or terminated on your behalf.
+        endpoint first. It also fails with `409` while volumes forked from it
+        exist; delete them first. Nothing is detached, terminated or deleted on
+        your behalf.
       tags: [Global Volumes]
       responses:
         '204':
@@ -13520,11 +13620,12 @@ paths:
               $ref: '#/components/headers/RateLimit'
             RateLimit-Policy:
               $ref: '#/components/headers/RateLimit-Policy'
-          description: The volume is still mounted by a pod or serverless endpoint.
+          description: The volume is still mounted by a pod or serverless endpoint, or volumes are forked
+            from it.
           content:
             application/problem+json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                $ref: '#/components/schemas/GlobalVolumeConflictResponse'
         '429':
           $ref: '#/components/responses/TooManyRequestsError'
         default:
@@ -14735,13 +14836,14 @@ paths:
       summary: List data centers
       x-mint:
         metadata:
-          description: List Runpod data centers with region, compliance, storage, networking, and optional
-            GPU or CPU availability details.
+          description: List Runpod data centers with region, compliance, storage types and prices, networking,
+            and optional GPU or CPU availability details.
       description: >
-        Returns available data center locations with region, compliance, supported network volume tiers,
-        and global networking support. Use include=GPU_AVAILABILITY or include=CPU_AVAILABILITY to add
-        per-resource availability arrays to each data center. The regions, networkVolumeTypes, compliance,
-        and globalNetwork query parameters filter the list before it is returned.
+        Returns available data center locations with region, compliance, supported network volume tiers
+        and their prices, pod disk prices, and global networking support. Use include=GPU_AVAILABILITY
+        or include=CPU_AVAILABILITY to add per-resource availability arrays to each data center. The regions,
+        networkVolumeTypes, compliance, and globalNetwork query parameters filter the list before it is
+        returned.
       tags: [Catalog]
       parameters:
         - name: include
@@ -14808,6 +14910,11 @@ paths:
               $ref: '#/components/headers/RateLimit'
             RateLimit-Policy:
               $ref: '#/components/headers/RateLimit-Policy'
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                enum: [private]
           description: OK
           content:
             application/json:
@@ -14823,6 +14930,13 @@ paths:
                         region: NORTH_AMERICA
                         globalNetwork: true
                         networkVolumeTypes: [STANDARD, HIGH_PERFORMANCE]
+                        networkVolumePrice:
+                          standardPerGbMonth: 0.09
+                          highPerformancePerGbMonth: 0.14
+                        podDiskPrice:
+                          containerDiskPerGbMonth: 0.1
+                          volumeDiskRunningPerGbMonth: 0.1
+                          volumeDiskStoppedPerGbMonth: 0.2
                         compliance: [SOC_2_TYPE_2, ISO_IEC_27001]
                         gpuAvailability:
                           - id: NVIDIA GeForce RTX 4090
@@ -14887,6 +15001,11 @@ paths:
               $ref: '#/components/headers/RateLimit'
             RateLimit-Policy:
               $ref: '#/components/headers/RateLimit-Policy'
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                enum: [private]
           description: OK
           content:
             application/json:
@@ -14901,6 +15020,13 @@ paths:
                     region: NORTH_AMERICA
                     globalNetwork: true
                     networkVolumeTypes: [STANDARD, HIGH_PERFORMANCE]
+                    networkVolumePrice:
+                      standardPerGbMonth: 0.09
+                      highPerformancePerGbMonth: 0.14
+                    podDiskPrice:
+                      containerDiskPerGbMonth: 0.1
+                      volumeDiskRunningPerGbMonth: 0.1
+                      volumeDiskStoppedPerGbMonth: 0.2
                     compliance: [SOC_2_TYPE_2, ISO_IEC_27001]
                     gpuAvailability:
                       - id: NVIDIA GeForce RTX 4090
