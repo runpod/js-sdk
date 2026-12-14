@@ -548,6 +548,9 @@ export interface paths {
          *     watch the pod's `status`) to observe readiness rather than assuming
          *     the pod is running when this call returns.
          *
+         *     An `Idempotency-Key` cannot be combined with `queue` (`400`): a create
+         *     that ends queued does not use the key, so a retry could queue twice.
+         *
          *     ## Checking what you can deploy
          *
          *     This endpoint places one specific GPU type. It does not search for
@@ -773,11 +776,18 @@ export interface paths {
          *     pipes, redirects or globbing pass `["sh", "-c", "..."]`.
          *
          *     A command that exits non-zero is a result, not an error: the call
-         *     answers `200` with `exitCode` set. A command still running after
-         *     `timeoutSeconds` (1-25, default 20) answers `200` with
-         *     `timedOut: true` and a null `exitCode`. `timedOut` means the call
-         *     stopped waiting, not that the command was stopped: it may keep
-         *     running in the container.
+         *     answers `200` with `exitCode` set. A command still running at
+         *     `timeoutSeconds` (1-25, default 20) is stopped, and the call answers
+         *     `200` with `timedOut: true` and the output read so far; `exitCode` is
+         *     null unless the command had already exited. Only the command's own
+         *     process is stopped: processes it started keep running, and on a pod
+         *     whose runtime isolates it from the host, such as gVisor or Kata
+         *     Containers, so does the command. The host can also fail to stop it,
+         *     and the call does not say so. Never count on a command outliving its
+         *     call, and before repeating one that is not safe to run twice, check
+         *     that it is no longer running. Start long work detached, with `nohup`
+         *     or `tmux` and its output sent to a file, and read the file in a later
+         *     call.
          *
          *     `stdout` and `stderr` are each capped at 1 MiB. Output past the cap is
          *     cut and `truncated` is `true`.
@@ -1630,7 +1640,9 @@ export interface paths {
          * @description Permanently deletes a global volume and its stored data. Fails with
          *     `409` while the volume is still mounted: terminate every pod that
          *     mounts it (stopped pods count) and detach it from every serverless
-         *     endpoint first. Nothing is detached or terminated on your behalf.
+         *     endpoint first. It also fails with `409` while volumes forked from it
+         *     exist; delete them first. Nothing is detached, terminated or deleted on
+         *     your behalf.
          */
         delete: operations["deleteGlobalVolume"];
         options?: never;
@@ -1949,7 +1961,7 @@ export interface paths {
         };
         /**
          * List data centers
-         * @description Returns available data center locations with region, compliance, supported network volume tiers, and global networking support. Use include=GPU_AVAILABILITY or include=CPU_AVAILABILITY to add per-resource availability arrays to each data center. The regions, networkVolumeTypes, compliance, and globalNetwork query parameters filter the list before it is returned.
+         * @description Returns available data center locations with region, compliance, supported network volume tiers and their prices, pod disk prices, and global networking support. Use include=GPU_AVAILABILITY or include=CPU_AVAILABILITY to add per-resource availability arrays to each data center. The regions, networkVolumeTypes, compliance, and globalNetwork query parameters filter the list before it is returned.
          */
         get: operations["listDataCenters"];
         put?: never;
@@ -4610,6 +4622,58 @@ export interface components {
         ListSecretsResponse: {
             secrets: components["schemas"]["Secret"][];
         };
+        /**
+         * @description What happens when the container's main process exits.
+         *     - `ALWAYS`     — restart after any exit, up to `restarts.max` times (default).
+         *     - `ON_FAILURE` — restart only after a non-zero exit, up to `restarts.max` times.
+         *     - `NEVER`      — never restart. When the container exits and won't be restarted, the pod is stopped, or
+         *     terminated if `restarts.terminateOnExit` is true.
+         *
+         *     On most templates PID 1 is a start script, so your own script finishing
+         *     doesn't exit the container, and exec'd commands never do.
+         * @enum {string}
+         */
+        PodRestartPolicy: "ALWAYS" | "ON_FAILURE" | "NEVER";
+        PodRestarts: {
+            policy: components["schemas"]["PodRestartPolicy"];
+            /**
+             * @description Maximum number of times the pod is allowed to restart before being stopped (or terminated if `terminateOnExit` is `true`).
+             * @example 3
+             */
+            max: number | null;
+            /**
+             * @description Terminate the pod instead of stopping it when the container exits and won't be restarted. Terminating deletes the pod, its container disk and its volume disk.
+             * @example true
+             */
+            terminateOnExit: boolean;
+            /**
+             * @description Restarts the host has made under the restart policy since the container was last (re)started.
+             * @example 0
+             */
+            readonly count: number;
+            /**
+             * @description Exit code of the container's most recent exit. Kept across stop and start. Null if the container has never exited.
+             * @example 0
+             */
+            readonly lastExitCode: number | null;
+        };
+        PodRestartsInput: {
+            /** @default ALWAYS */
+            policy?: components["schemas"]["PodRestartPolicy"];
+            /** @description Not allowed with `policy: NEVER`. Omit for no cap. */
+            max?: number;
+            /** @default false */
+            terminateOnExit?: boolean;
+        };
+        /** @description A missing field is left unchanged. `null` resets a field to its default. */
+        PodRestartsPatch: {
+            /** @description `null` resets to `ALWAYS`. `NEVER` also removes the cap. */
+            policy?: components["schemas"]["PodRestartPolicy"] | null;
+            /** @description `null` removes the cap. Not allowed when the resulting policy is `NEVER`. On its own, it applies to the pod's current policy. */
+            max?: number | null;
+            /** @description `null` resets to `false`. */
+            terminateOnExit?: boolean | null;
+        };
         Pod: {
             /**
              * @description Docker image reference
@@ -4722,8 +4786,15 @@ export interface components {
              * @example 2026-03-13T20:00:00Z
              */
             startedAt: string | null;
+            /**
+             * Format: date-time
+             * @description When the pod will be stopped automatically. Null when no stop is scheduled. Every stop clears it.
+             * @example 2026-11-16T21:00:00Z
+             */
+            stopAt: string | null;
+            restarts: components["schemas"]["PodRestarts"];
         });
-        CreatePodRequest: components["schemas"]["ContainerConfig"] & unknown & {
+        CreatePodRequest: components["schemas"]["ContainerConfig"] & unknown & unknown & {
             /** @example my-training-pod */
             name: string;
             /**
@@ -4800,6 +4871,13 @@ export interface components {
              */
             templateId?: string;
             queue?: components["schemas"]["PodQueueOptions"];
+            /**
+             * Format: date-time
+             * @description RFC 3339 timestamp with a timezone offset, in the future. The pod will be automatically stopped at this time if set.
+             * @example 2026-11-16T21:00:00Z
+             */
+            stopAt?: string;
+            restarts?: components["schemas"]["PodRestartsInput"];
         };
         UpdatePodRequest: components["schemas"]["ContainerConfig"] & {
             /** @description Enable (true) or disable (false) global networking. Takes effect on the next pod start/restart, not live. Requires an NVIDIA GPU and a global-networking-enabled data center. See `GET /v2/catalog/datacenters` (`globalNetwork`) for eligible data centers. */
@@ -4821,9 +4899,21 @@ export interface components {
              * @example 30zmvf89kd
              */
             templateId?: string;
+            /**
+             * Format: date-time
+             * @description Set, change or clear (`null`) the time the pod is stopped automatically. RFC 3339 with a timezone offset, in the future. Rejected on a stopped pod. `stopAt` and `restarts` never restart the pod. They are applied before the other fields; if the other fields then fail, the error says so and the lifecycle change stays.
+             */
+            stopAt?: string | null;
+            /** @description Fields inside are merged into the pod's current values. `null` resets `policy`, `max` and `terminateOnExit` to their defaults. */
+            restarts?: components["schemas"]["PodRestartsPatch"] | null;
         };
         PodActionRequest: {
             action: components["schemas"]["PodAction"];
+            /**
+             * Format: date-time
+             * @description When to stop the started pod automatically, in the future. Valid only with `"action": "start"`; a `start` without it starts the pod with no automatic stop. `restart` keeps the pod's current `stopAt`, and answers `409` if that is less than a minute away. If another request started the pod first, the answer is `409` and `stopAt` is not set; set it with `PATCH /v2/pods/{id}`.
+             */
+            stopAt?: string;
         };
         PodExecRequest: {
             /**
@@ -4885,8 +4975,12 @@ export interface components {
              */
             exitCode: number | null;
             /**
-             * @description The call stopped waiting at `timeoutSeconds`. It does not mean the
-             *     command was stopped: it may still be running inside the container.
+             * @description The call stopped waiting at `timeoutSeconds` and returned the
+             *     output read so far. A command still running then is stopped, but
+             *     only the command's own process: processes it started keep running,
+             *     and on a pod whose runtime isolates it from the host, such as
+             *     gVisor or Kata Containers, so does the command. The host can also
+             *     fail to stop it, and the result does not say so.
              */
             timedOut: boolean;
             /** @description `stdout` or `stderr` reached the 1 MiB cap and was cut. */
@@ -5536,6 +5630,8 @@ export interface components {
             globalVolumes: components["schemas"]["GlobalVolume"][];
             pagination: components["schemas"]["Pagination"];
         };
+        /** @description Problem body for a `409` from a global volume route. */
+        GlobalVolumeConflictResponse: components["schemas"]["ErrorResponse"];
         ExternalVolume: {
             /**
              * @description Unique external volume identifier
@@ -6569,6 +6665,8 @@ export interface components {
             globalNetwork: boolean;
             /** @description Network volume tiers this DC supports. Empty = none. */
             networkVolumeTypes: components["schemas"]["VolumeType"][];
+            networkVolumePrice: components["schemas"]["NetworkVolumePrice"];
+            podDiskPrice: components["schemas"]["PodDiskPrice"];
             /**
              * @description Compliance certifications held by this data center
              * @example [
@@ -6590,6 +6688,54 @@ export interface components {
              *     entirely when the data center offers no CPU flavors.
              */
             cpuAvailability?: components["schemas"]["CatalogResourceAvailability"][];
+        };
+        /**
+         * @description Price of a new network volume in this data center, in USD per GB per
+         *     month, for each type in `networkVolumeTypes`; a type the data center
+         *     does not offer has no price. It is the rate the caller's account is
+         *     billed for a volume created now, account-specific rates included. An
+         *     account billed under a postpaid contract may be charged that
+         *     contract's rates instead.
+         */
+        NetworkVolumePrice: {
+            /**
+             * Format: double
+             * @description `STANDARD` network volumes.
+             * @example 0.09
+             */
+            standardPerGbMonth?: number;
+            /**
+             * Format: double
+             * @description `HIGH_PERFORMANCE` network volumes.
+             * @example 0.14
+             */
+            highPerformancePerGbMonth?: number;
+        };
+        /**
+         * @description Pod disk prices in USD per GB per month, charged on top of the GPU or
+         *     CPU price and the same in every data center. Container disk is the
+         *     pod's `disk`; volume disk is its `mounts.persistent`. A pod on a
+         *     reserved private pool is not charged for disk.
+         */
+        PodDiskPrice: {
+            /**
+             * Format: double
+             * @description Container disk while the pod runs. A stopped pod's container disk is not charged.
+             * @example 0.1
+             */
+            containerDiskPerGbMonth: number;
+            /**
+             * Format: double
+             * @description Volume disk while the pod runs.
+             * @example 0.1
+             */
+            volumeDiskRunningPerGbMonth: number;
+            /**
+             * Format: double
+             * @description Volume disk while the pod is stopped.
+             * @example 0.2
+             */
+            volumeDiskStoppedPerGbMonth: number;
         };
         /**
          * @description Continental region containing the data center.
@@ -7392,6 +7538,22 @@ export interface components {
         };
     };
     parameters: {
+        /**
+         * @description Makes the create safe to retry after a lost response. Repeating the
+         *     request with the same key and the same body within 24 hours returns
+         *     what the first request created instead of creating another: the same
+         *     `201`, with the resource in its current state. The same key with a
+         *     different body is a `409`. If what the first request created has been
+         *     deleted since, the retry is a `409` too: use a new key. A create that
+         *     fails before anything is created does not use the key, so a retry with
+         *     it creates again. After 24 hours the key expires and the same request
+         *     creates anew. Keys are unique per caller, separately for pods and for
+         *     endpoints, and are compared without regard to case: a key that differs
+         *     from an earlier one only in case is a `409`. Leading and trailing
+         *     whitespace is not part of the key (HTTP strips it from header values).
+         * @example create-7f3c9a
+         */
+        IdempotencyKey: string;
         /**
          * @description Start of the billing period (RFC 3339). Defaults to 30 days ago. Snapped down to the start of its bucketSize bucket so the window aligns with the returned records; provide a boundary-aligned value (e.g. midnight for bucketSize=day) to avoid widening.
          * @example 2026-05-01T00:00:00Z
@@ -9332,7 +9494,24 @@ export interface operations {
     createPod: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Makes the create safe to retry after a lost response. Repeating the
+                 *     request with the same key and the same body within 24 hours returns
+                 *     what the first request created instead of creating another: the same
+                 *     `201`, with the resource in its current state. The same key with a
+                 *     different body is a `409`. If what the first request created has been
+                 *     deleted since, the retry is a `409` too: use a new key. A create that
+                 *     fails before anything is created does not use the key, so a retry with
+                 *     it creates again. After 24 hours the key expires and the same request
+                 *     creates anew. Keys are unique per caller, separately for pods and for
+                 *     endpoints, and are compared without regard to case: a key that differs
+                 *     from an earlier one only in case is a `409`. Leading and trailing
+                 *     whitespace is not part of the key (HTTP strips it from header values).
+                 * @example create-7f3c9a
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9759,8 +9938,12 @@ export interface operations {
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
             /**
-             * @description The pod is not running, or its container has not started yet. A
-             *     container that is starting answers with `Retry-After`.
+             * @description A stopped pod (`EXITED`, `ERROR` or `TERMINATED`) is refused before
+             *     the command is sent, with "Pod is not running". A pod meant to be
+             *     running whose container is not live answers "Pod container is not
+             *     running", or, while the container is still starting, "Pod
+             *     container is starting, retry shortly". Only that last answer sends
+             *     `Retry-After`.
              */
             409: {
                 headers: {
@@ -10321,7 +10504,24 @@ export interface operations {
     createEndpoint: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Makes the create safe to retry after a lost response. Repeating the
+                 *     request with the same key and the same body within 24 hours returns
+                 *     what the first request created instead of creating another: the same
+                 *     `201`, with the resource in its current state. The same key with a
+                 *     different body is a `409`. If what the first request created has been
+                 *     deleted since, the retry is a `409` too: use a new key. A create that
+                 *     fails before anything is created does not use the key, so a retry with
+                 *     it creates again. After 24 hours the key expires and the same request
+                 *     creates anew. Keys are unique per caller, separately for pods and for
+                 *     endpoints, and are compared without regard to case: a key that differs
+                 *     from an earlier one only in case is a `409`. Leading and trailing
+                 *     whitespace is not part of the key (HTTP strips it from header values).
+                 * @example create-7f3c9a
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -11614,6 +11814,17 @@ export interface operations {
             400: components["responses"]["BadRequestError"];
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
+            /** @description The request conflicts with the current state of the account or of another volume. */
+            409: {
+                headers: {
+                    RateLimit: components["headers"]["RateLimit"];
+                    "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["GlobalVolumeConflictResponse"];
+                };
+            };
             413: components["responses"]["RequestTooLargeError"];
             422: components["responses"]["UnprocessableEntityError"];
             429: components["responses"]["TooManyRequestsError"];
@@ -11700,7 +11911,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
-            /** @description The volume is still mounted by a pod or serverless endpoint. */
+            /** @description The volume is still mounted by a pod or serverless endpoint, or volumes are forked from it. */
             409: {
                 headers: {
                     RateLimit: components["headers"]["RateLimit"];
@@ -11708,7 +11919,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["ErrorResponse"];
+                    "application/problem+json": components["schemas"]["GlobalVolumeConflictResponse"];
                 };
             };
             429: components["responses"]["TooManyRequestsError"];
@@ -12721,6 +12932,7 @@ export interface operations {
                 headers: {
                     RateLimit: components["headers"]["RateLimit"];
                     "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    "Cache-Control": "private";
                     [name: string]: unknown;
                 };
                 content: {
@@ -12763,6 +12975,7 @@ export interface operations {
                 headers: {
                     RateLimit: components["headers"]["RateLimit"];
                     "RateLimit-Policy": components["headers"]["RateLimit-Policy"];
+                    "Cache-Control": "private";
                     [name: string]: unknown;
                 };
                 content: {
