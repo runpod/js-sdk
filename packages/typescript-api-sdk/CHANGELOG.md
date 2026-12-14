@@ -1,5 +1,15 @@
 # @runpod/typescript-api-sdk
 
+## 2.2.0
+
+### Minor Changes
+
+- 4901f8d: Add production API types for pod stop times and restart policies. Include idempotency keys for pod and endpoint creation, data center storage prices, and global volume conflict responses.
+
+### Patch Changes
+
+- a623b25: `updatePod`'s description, `UpdatePodMounts`, and the `disk` field now state explicitly that any `mounts` change (mounting, moving, or unmounting a volume) restarts the pod's container immediately, wiping its ephemeral container disk with no confirmation step. Previously this was undocumented: only the unrelated fact that `disk` is "wiped on restart" was stated, with no mention that a mount change is itself a restart. Docs-only change, no schema shape or type change.
+
 ## 2.1.0
 
 ### Minor Changes

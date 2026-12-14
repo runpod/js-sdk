@@ -1,5 +1,13 @@
 # runpod-sdk
 
+## 2.2.0
+
+### Patch Changes
+
+- Updated dependencies [4901f8d]
+- Updated dependencies [a623b25]
+  - @runpod/typescript-api-sdk@2.2.0
+
 ## 2.1.0
 
 ### Patch Changes
